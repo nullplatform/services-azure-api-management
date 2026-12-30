@@ -4,10 +4,11 @@ set -euo pipefail
 
 : "${SERVICE_ID:?SERVICE_ID is required}"
 
-# Links belong to the linking applications. They are listed from the account of the
-# service, taken from its NRN: the agent's API key is granted on its account, and a list
-# from the organization alone is rejected with 403 for it. Every application the agent
-# serves, and so every link it can have made, is under that account.
+# Links belong to the linking applications, anywhere the service is visible. The list is
+# asked from the organization first, which sees every link. An agent's API key is granted
+# on its account and that list is rejected with 403 for it: then the list comes from the
+# account of the service, which holds every application that agent serves. Links made
+# from another account are not seen in that case (README, Security).
 SERVICE=$(np service read --id "$SERVICE_ID" --format json 2>&1) || {
   echo "ERROR: could not read service $SERVICE_ID: $SERVICE" >&2
   exit 1
@@ -19,11 +20,16 @@ if [ -z "$ACCOUNT_NRN" ]; then
   exit 1
 fi
 
-LINKS=$(np link list --nrn "$ACCOUNT_NRN" --show-descendants --service-id "$SERVICE_ID" \
-  --limit 200 --format json 2>&1) || {
-  echo "ERROR: could not list the links of service $SERVICE_ID under $ACCOUNT_NRN: $LINKS" >&2
-  exit 1
+list_links() {
+  np link list --nrn "$1" --show-descendants --service-id "$SERVICE_ID" --limit 200 --format json 2>&1
 }
+if ! LINKS=$(list_links "${ACCOUNT_NRN%%:account=*}"); then
+  echo "Links listed from $ACCOUNT_NRN: this credential cannot list them from the organization"
+  LINKS=$(list_links "$ACCOUNT_NRN") || {
+    echo "ERROR: could not list the links of service $SERVICE_ID under $ACCOUNT_NRN: $LINKS" >&2
+    exit 1
+  }
+fi
 LINKS=$(printf '%s' "$LINKS" | jq -c '.results // []')
 
 ACTIVE_LINKS=$(echo "$LINKS" | jq -c '[

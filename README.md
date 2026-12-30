@@ -147,6 +147,10 @@ form.
 - **Dot segments.** A path with a `.` or `..` segment is refused, in the service's path and in
   `APIM_PATH_PREFIX`: something in front of the gateway could resolve it, and the guards above would have
   compared a path requests do not arrive on.
+- **Deleting while linked.** A delete is refused while an application is linked. The worker lists the links
+  from the organization; when its API key is granted on one account only, it can list them from that account
+  alone, and a link made from another account does not stop the delete. A link grants nothing in Azure: the
+  application is left with a URL that no longer answers.
 - **Which API a service touches.** Only the API and the backend named after its own service id, whatever the
   action or the stored attributes say.
 

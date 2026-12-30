@@ -526,3 +526,18 @@ openapi_parameters() { # <contract>
   no_tofu_run
 }
 
+@test "delete: lists the links from the organization when the credential can, else from the account" {
+  service_fixture "$CREATED"
+  touch "$FIXTURES/organization-key"
+  fixture links.json '{"results":[{"id":"link-1","status":"active","name":"app"}]}'
+  service_action delete service_delete
+  [ "$status" -ne 0 ]
+  grep -q -- "--nrn organization=1 " "$FIXTURES/link-list.log"
+
+  rm -f "$FIXTURES/organization-key" "$FIXTURES/link-list.log"
+  service_action delete service_delete
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"Unlink them before deleting the service"* ]]
+  grep -q -- "--nrn organization=1:account=2 " "$FIXTURES/link-list.log"
+}
+
