@@ -541,3 +541,13 @@ openapi_parameters() { # <contract>
   grep -q -- "--nrn organization=1:account=2 " "$FIXTURES/link-list.log"
 }
 
+@test "delete: refused when the organization list fails for anything but a refusal" {
+  service_fixture "$CREATED"
+  touch "$FIXTURES/organization-down"
+  service_action delete service_delete
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"could not list the links of service"*"status 503"* ]]
+  [ ! -f "$FIXTURES/link-list.log" ]
+  no_tofu_run
+}
+
