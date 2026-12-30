@@ -33,8 +33,8 @@ variable "path" {
   type        = string
 
   validation {
-    condition     = can(regex("^[A-Za-z0-9]([A-Za-z0-9._/-]*[A-Za-z0-9])?$", var.path)) && !strcontains(var.path, "//")
-    error_message = "path must be a relative path of letters, digits, '.', '_', '-' and single '/', without leading or trailing slash."
+    condition     = can(regex("^[A-Za-z0-9]([A-Za-z0-9._/-]*[A-Za-z0-9])?$", var.path)) && !strcontains(var.path, "//") && !strcontains("/${var.path}/", "/./") && !strcontains("/${var.path}/", "/../")
+    error_message = "path must be a relative path of letters, digits, '.', '_', '-' and single '/', without leading or trailing slash, and no '.' or '..' segment."
   }
 }
 

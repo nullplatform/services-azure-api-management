@@ -3,6 +3,7 @@
 # forwards to, how its operations are derived, and what an update and a delete keep. np and
 # tofu are stubbed (test_helper.bash).
 
+# shellcheck disable=SC2030,SC2031  # each test sets its own platform configuration, on purpose
 load test_helper
 
 ROUTES='[{"path":"/orders","methods":["GET","POST"]},{"path":"/orders/{id}","methods":["GET"]}]'
@@ -99,7 +100,8 @@ openapi_parameters() { # <contract>
   [[ "$output" == *"needs a service that belongs to an application"* ]]
 }
 
-@test "create: a backend URL instead of a scope" {
+@test "create: a backend URL instead of a scope, for a domain the platform lists" {
+  export APIM_ALLOW_BACKEND_URL=true APIM_BACKEND_URL_ALLOWED_HOSTS="example.org, *.example.com"
   service_action create service_apply '{"path":"orders","backend_url":"https://orders.example.com/api/","routes":'"$ROUTES"'}'
   [ "$status" -eq 0 ]
   [ "$(deployment_vars apply .backend_url)" = "https://orders.example.com/api" ]
@@ -108,6 +110,7 @@ openapi_parameters() { # <contract>
 }
 
 @test "create: a scope and a backend URL together are refused, and so is neither" {
+  export APIM_ALLOW_BACKEND_URL=true APIM_BACKEND_URL_ALLOWED_HOSTS="example.com"
   service_action create service_apply '{"path":"orders","scope":"main","backend_url":"https://orders.example.com","routes":'"$ROUTES"'}'
   [ "$status" -ne 0 ]
   [[ "$output" == *"not both"* ]]
@@ -117,12 +120,131 @@ openapi_parameters() { # <contract>
   no_tofu_run
 }
 
-@test "create: a backend URL is refused when the platform only publishes scopes" {
-  export APIM_ALLOW_BACKEND_URL=false
+@test "create: a backend URL is refused unless the platform allows it" {
+  service_action create service_apply '{"path":"orders","backend_url":"https://orders.example.com","routes":'"$ROUTES"'}'
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"only publishes scopes"* ]]
+  export APIM_BACKEND_URL_ALLOWED_HOSTS="example.com"
   service_action create service_apply '{"path":"orders","backend_url":"https://orders.example.com","routes":'"$ROUTES"'}'
   [ "$status" -ne 0 ]
   [[ "$output" == *"only publishes scopes"* ]]
   no_tofu_run
+}
+
+@test "create: a backend URL allowed without any domain listed is refused" {
+  export APIM_ALLOW_BACKEND_URL=true
+  service_action create service_apply '{"path":"orders","backend_url":"https://orders.example.com","routes":'"$ROUTES"'}'
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"is not one this installation publishes (APIM_BACKEND_URL_ALLOWED_HOSTS: none)"* ]]
+  no_tofu_run
+}
+
+@test "create: a backend URL outside the listed domains is refused, by labels and not by text" {
+  export APIM_ALLOW_BACKEND_URL=true APIM_BACKEND_URL_ALLOWED_HOSTS="example.com"
+  for url in https://orders.example.org https://notexample.com https://example.com.attacker.test https://attacker.test/example.com; do
+    service_action create service_apply '{"path":"orders","backend_url":"'"$url"'","routes":'"$ROUTES"'}'
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"is not one this installation publishes"* ]]
+  done
+  for url in https://example.com https://Orders.API.Example.com:8443/v1; do
+    service_action create service_apply '{"path":"orders","backend_url":"'"$url"'","routes":'"$ROUTES"'}'
+    [ "$status" -eq 0 ]
+  done
+  [ "$(deployment_vars apply .backend_url)" = "https://Orders.API.Example.com:8443/v1" ]
+}
+
+@test "create: credentials, addresses, localhost, queries and bare names are never a backend URL" {
+  export APIM_ALLOW_BACKEND_URL=true APIM_BACKEND_URL_ALLOWED_HOSTS="example.com,localhost,1,0.1,svc,internal"
+  for url in https://user:secret@orders.example.com https://orders.example.com@10.0.0.1 \
+    https://10.0.0.1 http://169.254.169.254/metadata https://2130706433 https://0x7f.0.0.1 https://127.1 \
+    'https://[::1]' 'https://[fd00::1]:8443' https://localhost https://api.localhost:8080 \
+    'https://orders.example.com/?next=x' 'https://orders.example.com/#x' https://orders 'https://orders.example.com\@attacker.test'; do
+    service_action create service_apply "$(jq -nc --arg u "$url" --argjson r "$ROUTES" '{path: "orders", backend_url: $u, routes: $r}')"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"invalid backend URL"* ]]
+  done
+  no_tofu_run
+}
+
+@test "create: a cluster or private suffix is a backend only when the platform lists it" {
+  export APIM_ALLOW_BACKEND_URL=true APIM_BACKEND_URL_ALLOWED_HOSTS="example.com"
+  for url in http://orders.default.svc http://orders.default.svc.cluster.local https://vault.corp.internal https://printer.local; do
+    service_action create service_apply '{"path":"orders","backend_url":"'"$url"'","routes":'"$ROUTES"'}'
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"is not one this installation publishes"* ]]
+  done
+  no_tofu_run
+  export APIM_BACKEND_URL_ALLOWED_HOSTS="example.com,apis.corp.internal"
+  service_action create service_apply '{"path":"orders","backend_url":"https://orders.apis.corp.internal","routes":'"$ROUTES"'}'
+  [ "$status" -eq 0 ]
+  service_action create service_apply '{"path":"orders","backend_url":"https://vault.corp.internal","routes":'"$ROUTES"'}'
+  [ "$status" -ne 0 ]
+}
+
+@test "create: a path that starts or continues the path of another API is refused" {
+  apis_fixture billing=sales/orders catalog=catalog/v1/
+  for path in sales sales/orders/v1 SALES/Orders catalog catalog/v1/items sales/orders; do
+    rm -f "$FIXTURES/tofu.log"
+    service_action create service_apply '{"path":"'"$path"'","scope":"main","routes":'"$ROUTES"'}'
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"overlaps the path of another API of apim-example"* ]]
+    no_tofu_run
+  done
+  [[ "$output" == *"'sales/orders' (API billing)"* ]]
+}
+
+@test "create: a path that only shares text with another API's is free" {
+  apis_fixture billing=sales/orders catalog=catalog/v1 root=
+  for path in sales-v2 sales/orders-v2 sales/invoices catalog/v2 orders; do
+    service_action create service_apply '{"path":"'"$path"'","scope":"main","routes":'"$ROUTES"'}'
+    [ "$status" -eq 0 ]
+  done
+  grep -q 'H @- https://management.azure.com/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-apim/providers/Microsoft.ApiManagement/service/apim-example/apis?api-version=' "$FIXTURES/curl.log"
+}
+
+@test "create: every page of the instance's APIs is checked" {
+  jq -nc '{value: [{name: "a", properties: {path: "a"}}], nextLink: "https://management.azure.com/x/apis?api-version=1&page=2"}' >"$FIXTURES/apis.json"
+  apis_fixture apis-2.json billing=sales/orders
+  service_action create service_apply '{"path":"sales","scope":"main","routes":'"$ROUTES"'}'
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"overlaps the path of another API"* ]]
+}
+
+@test "create: the token goes to Azure Resource Manager only, and never in a command line" {
+  jq -nc '{value: [], nextLink: "https://attacker.test/apis?page=2"}' >"$FIXTURES/apis.json"
+  service_action create service_apply '{"path":"orders","scope":"main","routes":'"$ROUTES"'}'
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"continues outside Azure Resource Manager"* ]]
+  [ "$(grep -c attacker "$FIXTURES/curl.log")" = "0" ]
+  [ "$(sed 's/ <<< .*//' "$FIXTURES/curl.log" | grep -cE 'arm-token|REDACTED')" = "0" ]
+  no_tofu_run
+}
+
+@test "create: nothing is applied when the APIs of the instance cannot be listed" {
+  touch "$FIXTURES/apis-forbidden"
+  service_action create service_apply '{"path":"orders","scope":"main","routes":'"$ROUTES"'}'
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"could not list the APIs of apim-example: no rights"* ]]
+  [[ "$output" == *"nothing was changed"* ]]
+  rm "$FIXTURES/apis-forbidden"
+  touch "$FIXTURES/token-denied"
+  service_action create service_apply '{"path":"orders","scope":"main","routes":'"$ROUTES"'}'
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"could not get an Azure token"* ]]
+  no_tofu_run
+}
+
+@test "create: the path must be under the platform's prefix when it sets one" {
+  export APIM_PATH_PREFIX="/teams/payments/"
+  for path in orders teams teams/payments teams/payments-v2/orders; do
+    service_action create service_apply '{"path":"'"$path"'","scope":"main","routes":'"$ROUTES"'}'
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"must start with 'teams/payments/'"* ]]
+  done
+  no_tofu_run
+  service_action create service_apply '{"path":"teams/payments/orders","scope":"main","routes":'"$ROUTES"'}'
+  [ "$status" -eq 0 ]
+  [ "$(deployment_vars apply .path)" = "teams/payments/orders" ]
 }
 
 @test "create: routes without a method, with an unknown one or given twice are refused" {
@@ -178,12 +300,41 @@ openapi_parameters() { # <contract>
 }
 
 @test "create: product, subscription and display name come from the parameters" {
+  export APIM_ALLOWED_PRODUCTS="partners, internal-apis" APIM_ALLOW_ANONYMOUS=true
   service_action create service_apply '{"path":"orders","scope":"main","product_id":"internal-apis","subscription_required":false,"display_name":"Orders API","routes":'"$ROUTES"'}'
   [ "$status" -eq 0 ]
   [ "$(deployment_vars apply .product_id)" = "internal-apis" ]
   [ "$(deployment_vars apply .subscription_required)" = "false" ]
   [ "$(deployment_vars apply .display_name)" = "Orders API" ]
   [ "$(stored .subscription_required)" = "false" ]
+  [ "$(stored .effective_product_id)" = "internal-apis" ]
+}
+
+@test "create: a product the platform does not list is refused, and none is listed by default" {
+  service_action create service_apply '{"path":"orders","scope":"main","product_id":"internal-apis","routes":'"$ROUTES"'}'
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"the product 'internal-apis' is not one this installation lets a service join (APIM_ALLOWED_PRODUCTS: none)"* ]]
+  export APIM_ALLOWED_PRODUCTS="partners,internal-apis-v2"
+  for product in internal-apis unlimited Partners; do
+    service_action create service_apply '{"path":"orders","scope":"main","product_id":"'"$product"'","routes":'"$ROUTES"'}'
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"is not one this installation lets a service join"* ]]
+  done
+  no_tofu_run
+}
+
+@test "create: the platform's default product applies when the service chooses none" {
+  export APIM_DEFAULT_PRODUCT="authenticated" APIM_ALLOWED_PRODUCTS="partners"
+  service_action create service_apply '{"path":"orders","scope":"main","routes":'"$ROUTES"'}'
+  [ "$status" -eq 0 ]
+  [ "$(deployment_vars apply .product_id)" = "authenticated" ]
+  [ "$(stored .product_id)" = "" ]
+  [ "$(stored .effective_product_id)" = "authenticated" ]
+  service_action create service_apply '{"path":"orders","scope":"main","product_id":"partners","routes":'"$ROUTES"'}'
+  [ "$status" -eq 0 ]
+  [ "$(deployment_vars apply .product_id)" = "partners" ]
+  service_action create service_apply '{"path":"orders","scope":"main","product_id":"other","routes":'"$ROUTES"'}'
+  [ "$status" -ne 0 ]
 }
 
 @test "create: the platform sets the instance, its subscription, the gateway URL and how the backend is reached" {
@@ -240,6 +391,7 @@ openapi_parameters() { # <contract>
 }
 
 @test "update: a backend URL alone replaces the scope, and a scope alone the backend URL" {
+  export APIM_ALLOW_BACKEND_URL=true APIM_BACKEND_URL_ALLOWED_HOSTS="example.com"
   service_fixture "$CREATED"
   service_action update service_apply '{"backend_url":"https://orders.example.com"}'
   [ "$status" -eq 0 ]
@@ -253,7 +405,35 @@ openapi_parameters() { # <contract>
   [ "$(stored .scope_id)" = "102" ]
 }
 
+@test "update: the service's own API is not a conflict, another one still is" {
+  service_fixture "$CREATED"
+  apis_fixture "orders-5d1e7c2a;rev=1=orders/v1" billing=sales/orders
+  service_action update service_apply
+  [ "$status" -eq 0 ]
+  service_action update service_apply '{"path":"orders/v2"}'
+  [ "$status" -eq 0 ]
+  [ "$(deployment_vars apply .path)" = "orders/v2" ]
+  rm -f "$FIXTURES/tofu.log"
+  service_action update service_apply '{"path":"sales/orders/v1"}'
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"overlaps the path of another API"* ]]
+  no_tofu_run
+}
+
+@test "update: a stored backend URL or product the platform no longer allows is refused" {
+  service_fixture "$(echo "$CREATED" | jq -c '.scope = "" | .backend_url = "https://orders.example.com"')"
+  service_action update service_apply
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"only publishes scopes"* ]]
+  service_fixture "$(echo "$CREATED" | jq -c '.product_id = "internal-apis"')"
+  service_action update service_apply
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"is not one this installation lets a service join"* ]]
+  no_tofu_run
+}
+
 @test "update: the product link is re-imported when the API has a product" {
+  export APIM_ALLOWED_PRODUCTS="internal-apis"
   service_fixture "$(echo "$CREATED" | jq -c '.product_id = "internal-apis"')"
   service_action update service_apply
   [ "$status" -eq 0 ]
@@ -305,3 +485,69 @@ openapi_parameters() { # <contract>
   [ "$(jq -r .api_url "$FIXTURES/service-results.json")" = "https://apim-example.azure-api.net/orders/v1" ]
   [ "$(jq -r .path "$FIXTURES/service-results.json")" = "orders/v1" ]
 }
+
+@test "create: an API without a subscription is refused unless the platform allows it" {
+  export APIM_DEFAULT_PRODUCT="authenticated"
+  service_action create service_apply '{"path":"orders","scope":"main","subscription_required":false,"routes":'"$ROUTES"'}'
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"APIM_ALLOW_ANONYMOUS"* ]]
+  [ ! -f "$FIXTURES/tofu.log" ] || ! grep -q "apply" "$FIXTURES/tofu.log"
+}
+
+@test "create: a path with a dot segment is refused, whatever the prefix" {
+  export APIM_PATH_PREFIX="teams/payments"
+  for path in "teams/payments/../orders" "teams/payments/./orders" "teams/payments/.." "orders/../x"; do
+    service_action create service_apply '{"path":"'"$path"'","scope":"main","routes":'"$ROUTES"'}'
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"invalid path"* ]]
+  done
+  unset APIM_PATH_PREFIX
+  service_action create service_apply '{"path":"sales/v1.2/orders","scope":"main","routes":'"$ROUTES"'}'
+  [ "$status" -eq 0 ]
+}
+
+@test "spec: the default values satisfy what the schema requires, or the platform refuses the specification" {
+  run jq -e '.attributes as $a | ($a.schema.required // []) - ($a.values | keys) == []' "$BATS_TEST_DIRNAME/../specs/service-spec.json.tpl"
+  [ "$status" -eq 0 ]
+}
+
+@test "create: a service without a path is refused" {
+  service_action create service_apply '{"scope":"main","routes":'"$ROUTES"'}'
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"the path is required"* ]]
+}
+
+@test "delete: says why when the links cannot be listed, and deletes nothing" {
+  service_fixture "$CREATED"
+  rm -f "$FIXTURES/links.json"
+  service_action delete service_delete
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"could not list the links of service"* ]]
+  no_tofu_run
+}
+
+@test "delete: lists the links from the organization when the credential can, else from the account" {
+  service_fixture "$CREATED"
+  touch "$FIXTURES/organization-key"
+  fixture links.json '{"results":[{"id":"link-1","status":"active","name":"app"}]}'
+  service_action delete service_delete
+  [ "$status" -ne 0 ]
+  grep -q -- "--nrn organization=1 " "$FIXTURES/link-list.log"
+
+  rm -f "$FIXTURES/organization-key" "$FIXTURES/link-list.log"
+  service_action delete service_delete
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"Unlink them before deleting the service"* ]]
+  grep -q -- "--nrn organization=1:account=2 " "$FIXTURES/link-list.log"
+}
+
+@test "delete: refused when the organization list fails for anything but a refusal" {
+  service_fixture "$CREATED"
+  touch "$FIXTURES/organization-down"
+  service_action delete service_delete
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"could not list the links of service"*"status 503"* ]]
+  [ ! -f "$FIXTURES/link-list.log" ]
+  no_tofu_run
+}
+

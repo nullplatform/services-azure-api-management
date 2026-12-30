@@ -3,6 +3,9 @@
 # records in $FIXTURES/tofu.log the runs of the deployment module with its variables
 # ("apply deployment <vars>", "destroy deployment <vars>") and the imports, and answers the
 # outputs from those variables. A plan deletes the addresses listed in $FIXTURES/plan-deletes.
+# curl stands for Azure: it answers the token request, and the list of the instance's APIs
+# from $FIXTURES/apis.json (no API without it; a nextLink is followed to apis-<page>.json),
+# and records each call, with what it got on stdin, in $FIXTURES/curl.log.
 
 helper_setup() {
   export SERVICE_PATH="$BATS_TEST_TMPDIR/service"
@@ -27,7 +30,18 @@ while [ $# -gt 0 ]; do
 done
 answer() { [ -f "$FIXTURES/$1" ] && cat "$FIXTURES/$1" || { echo "not found: $1" >&2; exit 1; }; }
 case "$args" in
-  "link list"*) answer links.json ;;
+  "link list"*)
+    # As the platform does for an agent's API key: a list from the organization alone is forbidden.
+    if [ -f "$FIXTURES/organization-down" ] && [[ " $args " != *" --nrn organization="*":account="* ]]; then
+      echo '{"error": "request failed with status 503: Service Unavailable"}'
+      exit 1
+    fi
+    if [ ! -f "$FIXTURES/organization-key" ] && [[ " $args " != *" --nrn organization="*":account="* ]]; then
+      echo '{"error": "request failed with status 403: Insufficient permissions to access the requested resource"}'
+      exit 1
+    fi
+    printf '%s\n' "$args" >>"$FIXTURES/link-list.log"
+    answer links.json ;;
   "link patch"*) printf '%s' "$body" >"$FIXTURES/patch.json" ;;
   "service action update"*) printf '%s' "$results" >"$FIXTURES/service-results.json" ;;
   "service patch"*) printf '%s' "$body" >"$FIXTURES/service-patch.json" ;;
@@ -64,7 +78,22 @@ case "${2:-}" in
 esac
 exit 0
 STUB
-  chmod +x "$BATS_TEST_TMPDIR/bin/np" "$BATS_TEST_TMPDIR/bin/tofu"
+  cat >"$BATS_TEST_TMPDIR/bin/curl" <<'STUB'
+#!/bin/bash
+url="${*: -1}"
+echo "curl $* <<< $(cat)" >>"$FIXTURES/curl.log"
+case "$url" in
+  https://login.microsoftonline.com/*/oauth2/v2.0/token)
+    if [ -f "$FIXTURES/token-denied" ]; then echo '{"error":"invalid_client","error_description":"denied"}'; else echo '{"access_token":"arm-token"}'; fi ;;
+  https://management.azure.com/*/apis\?*page=*)
+    cat "$FIXTURES/apis-${url##*page=}.json" ;;
+  https://management.azure.com/*/apis\?api-version=*)
+    if [ -f "$FIXTURES/apis-forbidden" ]; then echo '{"error":{"code":"AuthorizationFailed","message":"no rights"}}'; exit 22; fi
+    cat "$FIXTURES/apis.json" 2>/dev/null || echo '{"value":[]}' ;;
+  *) echo "unexpected curl $url" >&2; exit 1 ;;
+esac
+STUB
+  chmod +x "$BATS_TEST_TMPDIR/bin/np" "$BATS_TEST_TMPDIR/bin/tofu" "$BATS_TEST_TMPDIR/bin/curl"
   export PATH="$BATS_TEST_TMPDIR/bin:$PATH"
 
   export ARM_CLIENT_ID="00000000-0000-0000-0000-000000000001"
@@ -73,7 +102,7 @@ STUB
   export ARM_SUBSCRIPTION_ID="00000000-0000-0000-0000-000000000000"
   export APIM_NAME="apim-example"
   export APIM_RESOURCE_GROUP="rg-apim"
-  unset APIM_SUBSCRIPTION_ID APIM_GATEWAY_URL APIM_BACKEND_SCHEME APIM_BACKEND_VALIDATE_CERTIFICATE APIM_ALLOW_BACKEND_URL RESOURCE_GROUP AZURE_FEDERATED_TOKEN_FILE AZURE_TFSTATE_STORAGE_ACCOUNT AZURE_TFSTATE_CONTAINER TOFU_FORBID_REPLACE
+  unset APIM_SUBSCRIPTION_ID APIM_GATEWAY_URL APIM_BACKEND_SCHEME APIM_BACKEND_VALIDATE_CERTIFICATE APIM_ALLOW_BACKEND_URL APIM_BACKEND_URL_ALLOWED_HOSTS APIM_PATH_PREFIX APIM_ALLOWED_PRODUCTS APIM_DEFAULT_PRODUCT AZURE_AUTHORITY_HOST RESOURCE_GROUP AZURE_FEDERATED_TOKEN_FILE AZURE_TFSTATE_STORAGE_ACCOUNT AZURE_TFSTATE_CONTAINER TOFU_FORBID_REPLACE
 }
 
 # shellcheck disable=SC2034  # read by the tests
@@ -95,6 +124,12 @@ service_fixture() { # [attributes json] [entity nrn]
 scope() { # <id> <slug> <domain> [status]
   jq -nc --argjson id "$1" --arg slug "$2" --arg domain "$3" --arg status "${4:-active}" \
     '{id: $id, slug: $slug, name: $slug, domain: $domain, status: $status, application_id: 10}'
+}
+
+apis_fixture() { # [file] <name>=<path> ...
+  local file=apis.json
+  if [[ "${1:-}" == *.json ]]; then file="$1"; shift; fi
+  printf '%s\n' "$@" | jq -Rsc '{value: [split("\n")[] | select(. != "") | {name: (. | split("=")[0]), properties: {path: (. | split("=")[1])}}]}' >"$FIXTURES/$file"
 }
 
 service_action() { # <create|update|delete> <script> [parameters json]

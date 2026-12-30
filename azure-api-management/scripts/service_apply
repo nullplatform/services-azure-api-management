@@ -9,18 +9,20 @@ source "$SERVICE_PATH/scripts/lib/context"
 source "$SERVICE_PATH/scripts/lib/tofu"
 # shellcheck source=lib/api
 source "$SERVICE_PATH/scripts/lib/api"
+# shellcheck source=lib/arm
+source "$SERVICE_PATH/scripts/lib/arm"
 
 validate_name
 
 API_PATH=$(normalize_path "$(param_text path)")
 validate_path "$API_PATH"
+validate_path_prefix "$API_PATH"
 DISPLAY_NAME=$(param_text display_name)
 API_DISPLAY_NAME="${DISPLAY_NAME:-${SERVICE_NAME:-$SERVICE_SLUG}}"
 PRODUCT_ID=$(param_text product_id)
-[ -z "$PRODUCT_ID" ] || [[ "$PRODUCT_ID" =~ ^[A-Za-z0-9]([A-Za-z0-9_-]{0,254}[A-Za-z0-9])?$ ]] ||
-  die "invalid product '$PRODUCT_ID' (the product's identifier in the instance, not its display name)"
+EFFECTIVE_PRODUCT=$(effective_product "$PRODUCT_ID")
 SUBSCRIPTION_REQUIRED=$(param subscription_required | jq -r 'if . == null then true else . end')
-[[ "$SUBSCRIPTION_REQUIRED" =~ ^(true|false)$ ]] || die "subscription_required must be true or false, got '$SUBSCRIPTION_REQUIRED'"
+validate_subscription_required "$SUBSCRIPTION_REQUIRED"
 
 # The backend is a scope or a URL. An action that carries only one of them replaces
 # whatever the service had: the other is not read from the stored service.
@@ -52,7 +54,11 @@ case "$DEFINITION_TYPE" in
   *) die "definition_type must be routes or openapi, got '$DEFINITION_TYPE'" ;;
 esac
 
-echo "service=$SERVICE_ID action=$ACTION_TYPE instance=$APIM_NAME resource_group=$RESOURCE_GROUP api=$API_NAME path=$API_PATH backend=$BACKEND_URL${SCOPE_ID:+ scope=$SCOPE_ID} definition=$DEFINITION_TYPE operations=$(echo "$OPERATIONS" | jq 'length') product=${PRODUCT_ID:-none} subscription_required=$SUBSCRIPTION_REQUIRED"
+# Last, so that nothing is asked of Azure for a request refused anyway.
+APIS=$(list_apis) || die "could not check the path against the other APIs of $APIM_NAME; nothing was changed"
+assert_path_free "$API_PATH" "$APIS"
+
+echo "service=$SERVICE_ID action=$ACTION_TYPE instance=$APIM_NAME resource_group=$RESOURCE_GROUP api=$API_NAME path=$API_PATH backend=$BACKEND_URL${SCOPE_ID:+ scope=$SCOPE_ID} definition=$DEFINITION_TYPE operations=$(echo "$OPERATIONS" | jq 'length') product=${EFFECTIVE_PRODUCT:-none} subscription_required=$SUBSCRIPTION_REQUIRED"
 
 VARS=$(jq -n \
   --arg subscription_id "$SUBSCRIPTION_ID" \
@@ -67,7 +73,7 @@ VARS=$(jq -n \
   --argjson operations "$OPERATIONS" \
   --arg openapi_specification "$([ "$DEFINITION_TYPE" = "openapi" ] && printf '%s' "$OPENAPI_SPECIFICATION" || true)" \
   --arg openapi_format "$OPENAPI_FORMAT" \
-  --arg product_id "$PRODUCT_ID" \
+  --arg product_id "$EFFECTIVE_PRODUCT" \
   --argjson subscription_required "$SUBSCRIPTION_REQUIRED" \
   --arg gateway_url "$GATEWAY_URL" \
   --arg service_id "$SERVICE_ID" \
@@ -88,7 +94,7 @@ if [ "$IS_SERVICE_CREATE" = "false" ]; then
     "azurerm_api_management_api.this=$API_ID;rev=1"
     "azurerm_api_management_api_policy.this=$API_ID"
   )
-  [ -z "$PRODUCT_ID" ] || IMPORTS+=("azurerm_api_management_product_api.this[0]=$APIM_ID/products/$PRODUCT_ID/apis/$API_NAME")
+  [ -z "$EFFECTIVE_PRODUCT" ] || IMPORTS+=("azurerm_api_management_product_api.this[0]=$APIM_ID/products/$EFFECTIVE_PRODUCT/apis/$API_NAME")
   while IFS= read -r operation; do
     [ -n "$operation" ] || continue
     IMPORTS+=("azurerm_api_management_api_operation.this[\"$operation\"]=$API_ID/operations/$operation")
@@ -109,6 +115,7 @@ ATTRIBUTES=$(jq -n \
   --argjson routes "$ROUTES" \
   --arg openapi_specification "$OPENAPI_SPECIFICATION" \
   --arg product_id "$PRODUCT_ID" \
+  --arg effective_product_id "$EFFECTIVE_PRODUCT" \
   --argjson subscription_required "$SUBSCRIPTION_REQUIRED" \
   --arg display_name "$DISPLAY_NAME" \
   --arg api_url "$API_URL" \
@@ -122,7 +129,7 @@ ATTRIBUTES=$(jq -n \
   --arg resource_group_name "$RESOURCE_GROUP" \
   '{path: $path, scope: $scope, backend_url: $backend_url, definition_type: $definition_type,
     routes: $routes, openapi_specification: $openapi_specification, product_id: $product_id,
-    subscription_required: $subscription_required, display_name: $display_name,
+    effective_product_id: $effective_product_id, subscription_required: $subscription_required, display_name: $display_name,
     api_url: $api_url, backend_service_url: $backend_service_url, api_name: $api_name,
     api_id: $api_id, backend_id: $backend_id, scope_id: $scope_id, gateway_url: $gateway_url,
     api_management_name: $api_management_name, resource_group_name: $resource_group_name}')

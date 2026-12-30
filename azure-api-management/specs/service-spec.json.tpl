@@ -17,13 +17,13 @@
     "schema": {
       "type": "object",
       "$schema": "http://json-schema.org/draft-07/schema#",
-      "required": ["path"],
+      "required": [],
       "properties": {
         "path": {
           "type": "string",
           "title": "Path",
-          "description": "Public path of the API in the gateway, unique in the instance: the API answers on <gateway URL>/<path>. The gateway removes it before forwarding. Letters, digits, '.', '_', '-' and '/', for example orders or sales/orders/v1",
-          "pattern": "^/?[A-Za-z0-9]([A-Za-z0-9._/-]*[A-Za-z0-9])?/?$",
+          "description": "Public path of the API in the gateway: the API answers on <gateway URL>/<path>. The gateway removes it before forwarding. It must not start nor continue the path of another API of the instance (with orders in use, orders/v1 is refused). Letters, digits, '.', '_', '-' and '/', for example orders or sales/orders/v1",
+          "pattern": "^(?!.*(^|/)\\.{1,2}(/|$))/?[A-Za-z0-9]([A-Za-z0-9._/-]*[A-Za-z0-9])?/?$",
           "maxLength": 400,
           "editableOn": ["create", "update"],
           "visibleOn": ["create", "update", "read"],
@@ -43,8 +43,8 @@
         "backend_url": {
           "type": "string",
           "title": "Backend URL",
-          "description": "Instead of a scope: the URL the API forwards to, for example https://orders.example.com. Leave empty when a scope is chosen",
-          "pattern": "^$|^https?://[^/\\s]+(/\\S*)?$",
+          "description": "Instead of a scope, and only where the platform allows it and for the domains it lists: the URL the API forwards to, for example https://orders.example.com. A host name, never an IP address. Leave empty when a scope is chosen",
+          "pattern": "^$|^https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[A-Za-z0-9._~/-]*)?$",
           "editableOn": ["create", "update"],
           "visibleOn": ["create", "update", "read"],
           "order": 3
@@ -101,7 +101,7 @@
         "product_id": {
           "type": "string",
           "title": "Product",
-          "description": "Optional identifier of an existing product of the instance the API is added to, to take its policies and subscriptions. Empty adds it to none",
+          "description": "Optional identifier of a product of the instance the API is added to, to take its policies and subscriptions. Only the products the platform lists can be chosen. Empty uses the platform's default product, if it set one",
           "pattern": "^$|^[A-Za-z0-9]([A-Za-z0-9_-]{0,254}[A-Za-z0-9])?$",
           "editableOn": ["create", "update"],
           "visibleOn": ["create", "update", "read"],
@@ -141,27 +141,35 @@
           "editableOn": [],
           "order": 11
         },
+        "effective_product_id": {
+          "type": "string",
+          "title": "Product in use",
+          "description": "The product the API is in: the one chosen, or the platform's default",
+          "visibleOn": ["read"],
+          "editableOn": [],
+          "order": 12
+        },
         "api_name": {
           "type": "string",
           "title": "API",
           "description": "Identifier of the API and of its backend in the instance: <service slug>-<first 8 characters of the service id>",
           "visibleOn": ["read"],
           "editableOn": [],
-          "order": 12
+          "order": 13
         },
         "api_id": {
           "type": "string",
           "title": "API resource id",
           "visibleOn": ["read"],
           "editableOn": [],
-          "order": 13
+          "order": 14
         },
         "backend_id": {
           "type": "string",
           "title": "Backend resource id",
           "visibleOn": ["read"],
           "editableOn": [],
-          "order": 14
+          "order": 15
         },
         "scope_id": {
           "type": "string",
@@ -169,28 +177,28 @@
           "description": "The scope the API forwards to, when one is chosen",
           "visibleOn": ["read"],
           "editableOn": [],
-          "order": 15
+          "order": 16
         },
         "gateway_url": {
           "type": "string",
           "title": "Gateway URL",
           "visibleOn": ["read"],
           "editableOn": [],
-          "order": 16
+          "order": 17
         },
         "api_management_name": {
           "type": "string",
           "title": "API Management instance",
           "visibleOn": ["read"],
           "editableOn": [],
-          "order": 17
+          "order": 18
         },
         "resource_group_name": {
           "type": "string",
           "title": "Resource group",
           "visibleOn": ["read"],
           "editableOn": [],
-          "order": 18
+          "order": 19
         }
       }
     },
