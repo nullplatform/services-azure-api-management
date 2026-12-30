@@ -6,7 +6,8 @@
 #
 # NEVER put a secret here: the file is committed and baked into the image.
 
-# Existing API Management instance the APIs are published in. The service never creates,
+# Existing API Management instance the APIs are published in: one API per service, with
+# the paths of every application linked to it. The service never creates,
 # changes or deletes the instance. Otherwise from $APIM_NAME.
 api_management_name: ""
 
@@ -30,15 +31,6 @@ backend_scheme: ""
 # Whether the gateway validates the certificate of the backend: true or false. Otherwise
 # from $APIM_BACKEND_VALIDATE_CERTIFICATE, then true.
 backend_validate_certificate: ""
-
-# Whether a service may give a backend URL instead of choosing a scope: true or false.
-# Otherwise from $APIM_ALLOW_BACKEND_URL, then false.
-allow_backend_url: ""
-
-# With allow_backend_url: the domains a backend URL may point at, comma-separated; a host
-# passes when it is one of them or under one (example.com allows orders.example.com).
-# None listed, none allowed. Otherwise from $APIM_BACKEND_URL_ALLOWED_HOSTS.
-backend_url_allowed_hosts: ""
 
 # Prefix every API path of this installation must start with, for example teams/payments.
 # Otherwise from $APIM_PATH_PREFIX; empty asks for none.

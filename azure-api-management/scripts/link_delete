@@ -1,9 +1,36 @@
 #!/bin/bash
 # shellcheck source-path=SCRIPTDIR
-# unlink: the link changed nothing in Azure, so there is nothing to undo.
+# unlink: removes the operations and the backends this link added to the service's API.
+# The other links of the API keep answering.
 set -euo pipefail
 # shellcheck source=lib/context
 source "$SERVICE_PATH/scripts/lib/context"
+# shellcheck source=lib/tofu
+source "$SERVICE_PATH/scripts/lib/tofu"
+# shellcheck source=lib/link
+source "$SERVICE_PATH/scripts/lib/link"
 
 : "${LINK_ID:?LINK_ID is required}"
-echo "Link $LINK_ID removed"
+validate_name
+read_link
+
+# Destroying takes no setting of the routes: the values below only name what the link
+# stored as its own, so that after a lost state the imports find it again.
+MANAGED=$(jq -nc --argjson link "$LINK" '$link.attributes.managed // {} | {operations: (.operations // []), backends: (.backends // [])}')
+if [ "$(echo "$MANAGED" | jq '(.operations | length) + (.backends | length)')" -eq 0 ]; then
+  echo "Link $LINK_ID removed: it had added nothing to API $API_NAME"
+  exit 0
+fi
+BACKENDS=$(echo "$MANAGED" | jq -c '.backends | map({key: ., value: "https://deleted.invalid"}) | from_entries')
+FIRST_BACKEND=$(echo "$MANAGED" | jq -r '.backends[0] // "deleted"')
+[ "$(echo "$BACKENDS" | jq 'length')" -gt 0 ] || BACKENDS='{"deleted": "https://deleted.invalid"}'
+OPERATIONS=$(echo "$MANAGED" | jq -c --arg backend "$FIRST_BACKEND" '.operations | map({id: ., method: "GET", path: "/", backend: $backend})')
+[ "$(echo "$OPERATIONS" | jq 'length')" -gt 0 ] || OPERATIONS=$(jq -nc --arg backend "$FIRST_BACKEND" '[{id: "deleted", method: "GET", path: "/", backend: $backend}]')
+
+IMPORTS=()
+while IFS= read -r import; do
+  [ -n "$import" ] && IMPORTS+=("$import")
+done < <(link_imports "$MANAGED" '{}' '[]')
+
+run_tofu link "$SERVICE_ID/links/$LINK_ID" destroy "$(link_vars "$BACKENDS" "$OPERATIONS")" ${IMPORTS[@]+"${IMPORTS[@]}"}
+echo "Link $LINK_ID removed: $(echo "$MANAGED" | jq '.operations | length') operation(s) and $(echo "$MANAGED" | jq '.backends | length') backend(s) deleted from API $API_NAME"

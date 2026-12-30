@@ -12,8 +12,8 @@ helper_setup() {
   export FIXTURES="$BATS_TEST_TMPDIR/fixtures"
   local src="$BATS_TEST_DIRNAME/.."
   mkdir -p "$SERVICE_PATH" "$FIXTURES" "$BATS_TEST_TMPDIR/bin"
-  cp -R "$src/scripts" "$src/deployment" "$src/values.yaml" "$SERVICE_PATH/"
-  rm -rf "$SERVICE_PATH/deployment/.terraform"
+  cp -R "$src/scripts" "$src/deployment" "$src/link" "$src/values.yaml" "$SERVICE_PATH/"
+  rm -rf "$SERVICE_PATH/deployment/.terraform" "$SERVICE_PATH/link/.terraform"
 
   cat >"$BATS_TEST_TMPDIR/bin/np" <<'STUB'
 #!/bin/bash
@@ -52,6 +52,7 @@ case "$args" in
     printf '%s' "$application" >"$FIXTURES/scope-list-application"
     answer scopes.json ;;
   "service read"*) answer "service-$id.json" ;;
+  "link read"*) answer "link-$id.json" ;;
   *) echo "unexpected np $args" >&2; exit 1 ;;
 esac
 STUB
@@ -85,6 +86,9 @@ echo "curl $* <<< $(cat)" >>"$FIXTURES/curl.log"
 case "$url" in
   https://login.microsoftonline.com/*/oauth2/v2.0/token)
     if [ -f "$FIXTURES/token-denied" ]; then echo '{"error":"invalid_client","error_description":"denied"}'; else echo '{"access_token":"arm-token"}'; fi ;;
+  https://management.azure.com/*/operations\?api-version=*)
+    if [ -f "$FIXTURES/operations-forbidden" ]; then echo '{"error":{"code":"AuthorizationFailed","message":"no rights"}}'; exit 22; fi
+    cat "$FIXTURES/operations.json" 2>/dev/null || echo '{"value":[]}' ;;
   https://management.azure.com/*/apis\?*page=*)
     cat "$FIXTURES/apis-${url##*page=}.json" ;;
   https://management.azure.com/*/apis\?api-version=*)
@@ -102,7 +106,7 @@ STUB
   export ARM_SUBSCRIPTION_ID="00000000-0000-0000-0000-000000000000"
   export APIM_NAME="apim-example"
   export APIM_RESOURCE_GROUP="rg-apim"
-  unset APIM_SUBSCRIPTION_ID APIM_GATEWAY_URL APIM_BACKEND_SCHEME APIM_BACKEND_VALIDATE_CERTIFICATE APIM_ALLOW_BACKEND_URL APIM_BACKEND_URL_ALLOWED_HOSTS APIM_PATH_PREFIX APIM_ALLOWED_PRODUCTS APIM_DEFAULT_PRODUCT AZURE_AUTHORITY_HOST RESOURCE_GROUP AZURE_FEDERATED_TOKEN_FILE AZURE_TFSTATE_STORAGE_ACCOUNT AZURE_TFSTATE_CONTAINER TOFU_FORBID_REPLACE
+  unset APIM_SUBSCRIPTION_ID APIM_GATEWAY_URL APIM_BACKEND_SCHEME APIM_BACKEND_VALIDATE_CERTIFICATE APIM_PATH_PREFIX LINK_JSON APIM_ALLOWED_PRODUCTS APIM_DEFAULT_PRODUCT AZURE_AUTHORITY_HOST RESOURCE_GROUP AZURE_FEDERATED_TOKEN_FILE AZURE_TFSTATE_STORAGE_ACCOUNT AZURE_TFSTATE_CONTAINER TOFU_FORBID_REPLACE
 }
 
 # shellcheck disable=SC2034  # read by the tests
@@ -121,9 +125,9 @@ service_fixture() { # [attributes json] [entity nrn]
     '{id: $id, name: "Orders", slug: "orders", entity_nrn: $nrn, attributes: $attrs}' >"$FIXTURES/service-$SVC.json"
 }
 
-scope() { # <id> <slug> <domain> [status]
-  jq -nc --argjson id "$1" --arg slug "$2" --arg domain "$3" --arg status "${4:-active}" \
-    '{id: $id, slug: $slug, name: $slug, domain: $domain, status: $status, application_id: 10}'
+scope() { # <id> <slug> <domain> [status] [environment]
+  jq -nc --argjson id "$1" --arg slug "$2" --arg domain "$3" --arg status "${4:-active}" --arg env "${5:-development}" \
+    '{id: $id, slug: $slug, name: $slug, domain: $domain, status: $status, application_id: 10, dimensions: {environment: $env}}'
 }
 
 apis_fixture() { # [file] <name>=<path> ...
@@ -141,11 +145,28 @@ service_action() { # <create|update|delete> <script> [parameters json]
   run bash "$SERVICE_PATH/scripts/$2"
 }
 
-link_action() { # <create|update|delete> <script>
+# The link of application 10 by default; LINK_JSON overrides what the notification carries.
+link_action() { # <create|update|delete> <script> [parameters json] [link attributes json]
+  local params="${3:-}" attrs="${4:-}"
+  [ -n "$params" ] || params='{}'
+  [ -n "$attrs" ] || attrs='{}'
   export CONTEXT
-  CONTEXT=$(jq -nc --arg type "$1" --arg id "$SVC" \
-    '{id: "action-1", type: $type, service: {id: $id, slug: "orders"}, link: {id: "link-1", attributes: {}}, parameters: {}}')
+  CONTEXT=$(jq -nc --arg type "$1" --arg id "$SVC" --argjson params "$params" --argjson attrs "$attrs" \
+    --argjson link "${LINK_JSON:-null}" \
+    '{id: "action-1", type: $type, service: {id: $id, slug: "orders"},
+      link: ($link // {id: "9b2c6fbb-0000-0000-0000-000000000000", entity_nrn: "organization=1:account=2:namespace=3:application=10",
+                       dimensions: {environment: "development"}, attributes: $attrs}),
+      parameters: $params}')
   run bash "$SERVICE_PATH/scripts/$2"
+}
+
+# The variables of the last link run ("apply" or "destroy").
+link_vars() { # <apply|destroy> <jq expression>
+  grep -E "^$1 link " "$FIXTURES/tofu.log" | tail -1 | cut -d' ' -f3- | jq -r "$2"
+}
+
+operations_fixture() { # <name>=<METHOD>=<template> ...
+  printf '%s\n' "$@" | jq -Rsc '{value: [split("\n")[] | select(. != "") | split("=") | {name: .[0], properties: {method: .[1], urlTemplate: .[2]}}]}' >"$FIXTURES/operations.json"
 }
 
 # The variables of the last deployment run ("apply" or "destroy").

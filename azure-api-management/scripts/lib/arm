@@ -1,5 +1,5 @@
 #!/bin/bash
-# Sourced by service_apply, after lib/context: reads from Azure Resource Manager what the
+# Sourced by service_apply and link_apply, after lib/context: reads from Azure Resource Manager what the
 # OpenTofu module cannot list, with the identity the worker runs as. The image ships no
 # azure-cli: a token and curl. Nothing here writes to Azure.
 
@@ -34,34 +34,48 @@ arm_token() {
   printf '%s' "$token"
 }
 
-# Prints every API of the instance as a JSON array of {name, path}, following the pages
-# of the list. On failure, prints why on stderr and returns 1.
-list_apis() {
-  local token url page all='[]' pages=0
+# Prints the items of the Resource Manager list at <path under the instance> as one JSON
+# array, following the pages of the list. <what> names it in the errors. On failure,
+# prints why on stderr and returns 1.
+arm_list() {
+  local path="$1" what="$2" token url page all='[]' pages=0
   token=$(arm_token) || return 1
-  url="https://management.azure.com$APIM_ID/apis?api-version=2022-08-01"
+  url="https://management.azure.com$APIM_ID/$path?api-version=2022-08-01"
   while [ -n "$url" ]; do
     # Only Resource Manager gets the token, whatever a page says the next one is.
     if [[ "$url" != https://management.azure.com/* ]]; then
-      echo "ERROR: the list of APIs of $APIM_NAME continues outside Azure Resource Manager: $url" >&2
+      echo "ERROR: the list of $what of $APIM_NAME continues outside Azure Resource Manager: $url" >&2
       return 1
     fi
     pages=$((pages + 1))
     if [ "$pages" -gt 200 ]; then
-      echo "ERROR: the list of APIs of $APIM_NAME does not end" >&2
+      echo "ERROR: the list of $what of $APIM_NAME does not end" >&2
       return 1
     fi
     page=$(printf 'Authorization: Bearer %s\n' "$token" | curl -sS --fail-with-body -H @- "$url") || {
-      echo "ERROR: could not list the APIs of $APIM_NAME: $(printf '%s' "$page" | jq -r '.error.message // .error.code // "request failed"' 2>/dev/null | head -1)" >&2
+      echo "ERROR: could not list the $what of $APIM_NAME: $(printf '%s' "$page" | jq -r '.error.message // .error.code // "request failed"' 2>/dev/null | head -1)" >&2
       return 1
     }
     all=$(jq -c --argjson all "$all" '
-      if (.value | type) != "array" then error("no value") else . end
-      | $all + [.value[] | {name: (.name // "" | split(";")[0]), path: (.properties.path // "")}]' <<<"$page" 2>/dev/null) || {
-      echo "ERROR: unexpected answer listing the APIs of $APIM_NAME" >&2
+      if (.value | type) != "array" then error("no value") else . end | $all + .value' <<<"$page" 2>/dev/null) || {
+      echo "ERROR: unexpected answer listing the $what of $APIM_NAME" >&2
       return 1
     }
     url=$(jq -r '.nextLink // ""' <<<"$page")
   done
   printf '%s' "$all"
+}
+
+# Prints every API of the instance as a JSON array of {name, path}.
+list_apis() {
+  local all
+  all=$(arm_list apis APIs) || return 1
+  jq -c '[.[] | {name: (.name // "" | split(";")[0]), path: (.properties.path // "")}]' <<<"$all"
+}
+
+# Prints every operation of the service's API as a JSON array of {name, method, template}.
+list_operations() {
+  local all
+  all=$(arm_list "apis/$API_NAME/operations" "operations of API $API_NAME") || return 1
+  jq -c '[.[] | {name: (.name // ""), method: (.properties.method // "" | ascii_upcase), template: (.properties.urlTemplate // "")}]' <<<"$all"
 }

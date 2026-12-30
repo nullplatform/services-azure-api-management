@@ -14,7 +14,7 @@ variable "api_management_name" {
 }
 
 variable "api_name" {
-  description = "Identifier of the API and of its backend in the instance"
+  description = "Identifier of the API in the instance"
   type        = string
 
   validation {
@@ -38,75 +38,6 @@ variable "path" {
   }
 }
 
-variable "backend_url" {
-  description = "URL the gateway forwards to, without trailing slash: https://<domain of the scope>"
-  type        = string
-
-  validation {
-    condition     = can(regex("^https?://[^/\\s]+(/\\S*)?$", var.backend_url)) && !endswith(var.backend_url, "/")
-    error_message = "backend_url must be an http or https URL without trailing slash."
-  }
-}
-
-variable "backend_validate_certificate" {
-  description = "Whether the gateway validates the certificate chain and name of the backend"
-  type        = bool
-  default     = true
-}
-
-variable "definition_type" {
-  description = "How the operations are defined: routes (var.operations) or openapi (var.openapi_specification)"
-  type        = string
-  default     = "routes"
-
-  validation {
-    condition     = contains(["routes", "openapi"], var.definition_type)
-    error_message = "definition_type must be routes or openapi."
-  }
-}
-
-variable "operations" {
-  description = "With definition_type routes: the operations, one per method of each route. The scripts derive each id from the method and the path"
-  type = list(object({
-    id     = string
-    method = string
-    path   = string
-  }))
-  default = []
-
-  validation {
-    condition     = alltrue([for o in var.operations : can(regex("^[a-z0-9]([a-z0-9-]{0,78}[a-z0-9])?$", o.id))])
-    error_message = "Each operation id must be 1 to 80 lowercase letters, digits and dashes."
-  }
-
-  validation {
-    condition     = length(distinct([for o in var.operations : o.id])) == length(var.operations)
-    error_message = "Operation ids must be unique."
-  }
-
-  validation {
-    condition     = alltrue([for o in var.operations : startswith(o.path, "/")])
-    error_message = "Each operation path must start with /."
-  }
-}
-
-variable "openapi_specification" {
-  description = "With definition_type openapi: the contract the operations are imported from"
-  type        = string
-  default     = ""
-}
-
-variable "openapi_format" {
-  description = "Format of openapi_specification: openapi (OpenAPI 3 YAML), openapi+json (OpenAPI 3 JSON) or swagger-json (Swagger 2 JSON)"
-  type        = string
-  default     = "openapi+json"
-
-  validation {
-    condition     = contains(["openapi", "openapi+json", "swagger-json"], var.openapi_format)
-    error_message = "openapi_format must be openapi, openapi+json or swagger-json."
-  }
-}
-
 variable "product_id" {
   description = "Identifier of an existing product the API is added to. Empty adds it to none"
   type        = string
@@ -126,6 +57,6 @@ variable "gateway_url" {
 }
 
 variable "service_id" {
-  description = "nullplatform service id, written in the descriptions of the API and the backend"
+  description = "nullplatform service id, written in the description of the API"
   type        = string
 }

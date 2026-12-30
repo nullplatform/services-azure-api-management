@@ -1,17 +1,7 @@
 #!/bin/bash
-# Sourced by service_apply, after lib/context: turns what the service asks for into what
-# the deployment module takes.
-#
-# - The backend: the domain of the scope chosen, read from the platform on every action
-#   (a scope may get another domain), or the backend URL given instead. The scope is always
-#   one of the service's own application, looked up by slug among its scopes.
-# - The operations: one per method of each route, each with an identifier derived from the
-#   method and the path, so the same route keeps its operation across updates and an
-#   update after a lost state finds it again.
-# - The contract: its format, as the gateway's import names it.
-#
-# And guards what a service may ask for in an instance other teams share: where a backend
-# URL may point, which paths are free, and which products an API may join.
+# Sourced by service_apply, after lib/context: guards what a service may ask for in an
+# instance other teams share: which paths are free, which products an API may join, and
+# whether it may answer without a subscription.
 # shellcheck disable=SC2034  # the variables are read by the scripts that source this file
 
 sha1_hex() {
@@ -81,46 +71,6 @@ assert_path_free() {
     die "the path '$path' overlaps the path of another API of $APIM_NAME: $(printf '%s, ' "${conflicts[@]}" | sed 's/, $//'). The gateway would send part of one API's requests to the other; choose a path that neither starts nor continues one in use"
 }
 
-# Whether <host> is <domain> or under it.
-host_under() {
-  [ "$1" = "$2" ] || [[ "$1" == *."$2" ]]
-}
-
-# A backend URL is typed by whoever creates the service, and the gateway reaches networks
-# they do not: it is refused unless the platform allows it (ALLOW_BACKEND_URL) and its host
-# is, or is under, a domain the platform lists (BACKEND_URL_ALLOWED_HOSTS; none listed,
-# none allowed). Whatever is listed, never: credentials in the URL, a query or a fragment,
-# a host that is an IP address in any notation, or localhost. A cluster or private suffix
-# (.svc, .cluster.local, .internal, .local) passes only when a listed domain names it.
-validate_backend_url() {
-  local url="${1%/}" host entry allowed=false entries
-  [ "$ALLOW_BACKEND_URL" = "true" ] ||
-    die "this installation only publishes scopes: a backend URL is not allowed (APIM_ALLOW_BACKEND_URL)"
-  [[ "$url" != *@* ]] || die "invalid backend URL: it must not carry credentials (user@host)"
-  [[ "$url" =~ ^https?://([A-Za-z0-9.-]+)(:[0-9]{1,5})?(/[A-Za-z0-9._~/-]*)?$ ]] ||
-    die "invalid backend URL '$url' (http or https, a host name, an optional port and path; no IPv6 literal, query or fragment). For example https://orders.example.com"
-  host=$(printf '%s' "${BASH_REMATCH[1]}" | tr '[:upper:]' '[:lower:]')
-  host="${host%.}"
-  [[ "$host" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$ ]] ||
-    die "invalid backend URL: '$host' is not a fully qualified host name"
-  # Dotted, decimal, octal or hexadecimal: every notation of an address ends in a label that starts with a digit.
-  [[ "${host##*.}" =~ ^[a-z][a-z0-9-]*$ ]] ||
-    die "invalid backend URL: the host must be a name, not an IP address ('$host')"
-  ! host_under "$host" localhost || die "invalid backend URL: localhost is never a backend"
-
-  IFS=',' read -r -a entries <<<"$BACKEND_URL_ALLOWED_HOSTS"
-  for entry in ${entries[@]+"${entries[@]}"}; do
-    entry=$(printf '%s' "$entry" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]' | sed -E 's/^\*?\.//; s/\.$//')
-    [ -n "$entry" ] || continue
-    if host_under "$host" "$entry"; then
-      allowed=true
-      break
-    fi
-  done
-  [ "$allowed" = "true" ] ||
-    die "the host '$host' of the backend URL is not one this installation publishes (APIM_BACKEND_URL_ALLOWED_HOSTS: ${BACKEND_URL_ALLOWED_HOSTS:-none}). Choose a scope, or ask the platform team to allow the domain"
-}
-
 # Prints the product the API goes in: <product id> when the platform lists it
 # (ALLOWED_PRODUCTS; none listed, none can be chosen), else the platform's default
 # (DEFAULT_PRODUCT), else nothing. Joining a product takes its policies and opens the API
@@ -142,100 +92,4 @@ effective_product() {
     fi
   done
   die "the product '$product' is not one this installation lets a service join (APIM_ALLOWED_PRODUCTS: ${ALLOWED_PRODUCTS:-none}). Leave the product empty, or ask the platform team to allow it"
-}
-
-# The application id in <nrn>, or nothing.
-application_of() {
-  printf '%s' "$1" | jq -Rr 'capture("application=(?<id>[0-9]+)").id // ""'
-}
-
-# Sets BACKEND_URL and SCOPE_ID (empty with a backend URL) from <scope slug> and
-# <backend url>: exactly one of them.
-resolve_backend() {
-  local scope_slug="$1" url="$2" app out matches count domain
-  if [ -n "$scope_slug" ] && [ -n "$url" ]; then
-    die "choose a scope or give a backend URL, not both (scope '$scope_slug', backend URL '$url')"
-  fi
-  if [ -z "$scope_slug" ] && [ -z "$url" ]; then
-    die "the API needs a backend: choose a scope, or give a backend URL"
-  fi
-
-  if [ -n "$url" ]; then
-    validate_backend_url "$url"
-    BACKEND_URL="${url%/}"
-    SCOPE_ID=""
-    return 0
-  fi
-
-  app=$(application_of "$SERVICE_NRN")
-  [ -n "$app" ] || app=$(echo "$CONTEXT" | jq -r '.tags.application_id // "" | tostring')
-  [[ "$app" =~ ^[0-9]+$ ]] ||
-    die "choosing a scope needs a service that belongs to an application; this one belongs to '${SERVICE_NRN:-nothing}'. Create it in the application, or give a backend URL"
-  out=$(np scope list --application-id "$app" --all --limit 200 --format json 2>&1) ||
-    die "could not list the scopes of application $app: $out"
-  matches=$(printf '%s' "$out" | jq -c --arg slug "$scope_slug" '
-    (if type == "array" then . elif type == "object" and (.results | type) == "array" then .results
-     else error("unexpected np scope list output") end)
-    | [.[] | select((.status // "" | IN("deleted", "deleting")) | not)
-        | select(.slug == $slug)]') ||
-    die "could not read the scopes of application $app"
-  count=$(printf '%s' "$matches" | jq 'length')
-  [ "$count" -gt 0 ] || die "application $app has no scope '$scope_slug'"
-  [ "$count" -eq 1 ] ||
-    die "application $app has $count scopes '$scope_slug' ($(printf '%s' "$matches" | jq -r '[.[].id | tostring] | join(", ")')); rename one of them"
-  domain=$(printf '%s' "$matches" | jq -r '.[0].domain // ""')
-  SCOPE_ID=$(printf '%s' "$matches" | jq -r '.[0].id | tostring')
-  [[ "$domain" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$ ]] ||
-    die "scope '$scope_slug' ($SCOPE_ID) has no domain yet ('$domain'); wait for its creation to finish"
-  BACKEND_URL="$BACKEND_SCHEME://$domain"
-}
-
-# Prints the operations of <routes json> ([{path, methods}]) as a JSON array of
-# {id, method, path}, after checking them: the form enforces the same in the UI, this
-# guards the API.
-operations_of() {
-  local routes="$1" invalid duplicated method path id name ops=()
-  printf '%s' "$routes" | jq -e 'type == "array"' >/dev/null 2>&1 || die "routes must be a list"
-  invalid=$(printf '%s' "$routes" | jq -r '
-    [.[] | select((type != "object")
-        or ((.path // "" | tostring | test("^/[A-Za-z0-9_.{}/*-]*$")) | not)
-        or ((.methods | type) != "array") or ((.methods | length) == 0)
-        or (any(.methods[]; (tostring | ascii_upcase | IN("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS")) | not)))
-      | tojson] | join("; ")') || die "could not read the routes"
-  [ -z "$invalid" ] ||
-    die "invalid route(s): $invalid. Each needs a path starting with / and at least one method (GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS)"
-  [ "$(printf '%s' "$routes" | jq 'length')" -gt 0 ] || die "the routes definition needs at least one route"
-  duplicated=$(printf '%s' "$routes" | jq -r '
-    [.[] | .path as $p | .methods[] | "\(ascii_upcase) \($p)"] | group_by(.) | map(select(length > 1) | .[0]) | join(", ")')
-  [ -z "$duplicated" ] || die "route(s) given more than once: $duplicated"
-
-  while IFS=$'\t' read -r method path; do
-    [ -n "$method" ] || continue
-    name=$(printf '%s' "$path" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9]/-/g; s/--*/-/g; s/^-*//' | cut -c1-60 | sed 's/-*$//')
-    id="$(printf '%s' "$method" | tr '[:upper:]' '[:lower:]')-${name:-root}-$(printf '%s %s' "$method" "$path" | sha1_hex | cut -c1-8)"
-    ops+=("$(jq -nc --arg id "$id" --arg method "$method" --arg path "$path" '{id: $id, method: $method, path: $path}')")
-  done < <(printf '%s' "$routes" | jq -r '.[] | .path as $p | .methods[] | "\(ascii_upcase)\t\($p)"')
-  printf '%s\n' "${ops[@]}" | jq -sc .
-}
-
-# Prints the import format of <contract>: openapi+json (OpenAPI 3, JSON), swagger-json
-# (Swagger 2, JSON) or openapi (OpenAPI 3, YAML).
-openapi_format_of() {
-  local contract="$1" kind
-  [ -n "$(printf '%s' "$contract" | tr -d '[:space:]')" ] || die "the openapi definition needs the OpenAPI contract"
-  if kind=$(printf '%s' "$contract" | jq -r 'if type != "object" then "other" elif (.openapi | type) == "string" then "openapi" elif (.swagger | type) == "string" then "swagger" else "other" end' 2>/dev/null); then
-    case "$kind" in
-      openapi) echo "openapi+json" ;;
-      swagger) echo "swagger-json" ;;
-      *) die "the contract is JSON but not OpenAPI: it has no openapi or swagger version" ;;
-    esac
-    return 0
-  fi
-  if printf '%s\n' "$contract" | grep -qE "^openapi:[[:space:]]*[\"']?3"; then
-    echo "openapi"
-  elif printf '%s\n' "$contract" | grep -qE '^swagger:'; then
-    die "a Swagger 2 contract must be JSON; convert it, or give it as OpenAPI 3"
-  else
-    die "the contract is neither JSON nor OpenAPI 3 YAML (no top-level 'openapi: 3...' line)"
-  fi
 }

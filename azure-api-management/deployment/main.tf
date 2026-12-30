@@ -1,5 +1,6 @@
 # The API Management instance is a prerequisite: this module only reads it. Each service
-# instance owns one backend and one API in it, both named var.api_name. Products,
+# owns one API in it, named var.api_name, and creates it empty: the operations and their
+# backends belong to the links (the link module), one application each. Products,
 # subscriptions and the policies of the instance or of its products are not managed here.
 data "azurerm_api_management" "this" {
   name                = var.api_management_name
@@ -7,25 +8,11 @@ data "azurerm_api_management" "this" {
 }
 
 locals {
-  operations = var.definition_type == "routes" ? { for o in var.operations : o.id => o } : {}
-
   gateway_url = trimsuffix(var.gateway_url != "" ? var.gateway_url : data.azurerm_api_management.this.gateway_url, "/")
 }
 
-resource "azurerm_api_management_backend" "this" {
-  name                = var.api_name
-  resource_group_name = data.azurerm_api_management.this.resource_group_name
-  api_management_name = data.azurerm_api_management.this.name
-  protocol            = "http"
-  url                 = var.backend_url
-  description         = "Managed by nullplatform (service ${var.service_id})"
-
-  tls {
-    validate_certificate_chain = var.backend_validate_certificate
-    validate_certificate_name  = var.backend_validate_certificate
-  }
-}
-
+# No operation and no backend of its own: a request that no link's operation matches is
+# answered 404 by the gateway.
 resource "azurerm_api_management_api" "this" {
   name                  = var.api_name
   resource_group_name   = data.azurerm_api_management.this.resource_group_name
@@ -36,77 +23,6 @@ resource "azurerm_api_management_api" "this" {
   path                  = var.path
   protocols             = ["https"]
   subscription_required = var.subscription_required
-
-  # An import replaces every operation of the API with the contract's.
-  dynamic "import" {
-    for_each = var.definition_type == "openapi" ? [1] : []
-
-    content {
-      content_format = var.openapi_format
-      content_value  = var.openapi_specification
-    }
-  }
-
-  lifecycle {
-    precondition {
-      condition     = var.definition_type != "openapi" || trimspace(var.openapi_specification) != ""
-      error_message = "definition_type openapi needs openapi_specification."
-    }
-    precondition {
-      condition     = var.definition_type != "routes" || length(local.operations) > 0
-      error_message = "definition_type routes needs at least one operation."
-    }
-  }
-}
-
-resource "azurerm_api_management_api_operation" "this" {
-  for_each = local.operations
-
-  operation_id        = each.key
-  api_name            = azurerm_api_management_api.this.name
-  resource_group_name = azurerm_api_management_api.this.resource_group_name
-  api_management_name = azurerm_api_management_api.this.api_management_name
-  display_name        = "${upper(each.value.method)} ${each.value.path}"
-  method              = upper(each.value.method)
-  url_template        = each.value.path
-
-  # The gateway rejects a URL template whose {parameters} are not declared.
-  dynamic "template_parameter" {
-    for_each = distinct(flatten(regexall("\\{\\*?([A-Za-z0-9_-]+)\\}", each.value.path)))
-
-    content {
-      name     = template_parameter.value
-      required = true
-      type     = "string"
-    }
-  }
-}
-
-# Every operation goes to the service's backend. The Host header is left alone: the
-# gateway sends the backend's host name, which is what routes the request inside the
-# cluster. The gateway removes the API's path before forwarding.
-resource "azurerm_api_management_api_policy" "this" {
-  api_name            = azurerm_api_management_api.this.name
-  resource_group_name = azurerm_api_management_api.this.resource_group_name
-  api_management_name = azurerm_api_management_api.this.api_management_name
-
-  xml_content = <<-XML
-    <policies>
-      <inbound>
-        <base />
-        <set-backend-service backend-id="${azurerm_api_management_backend.this.name}" />
-      </inbound>
-      <backend>
-        <base />
-      </backend>
-      <outbound>
-        <base />
-      </outbound>
-      <on-error>
-        <base />
-      </on-error>
-    </policies>
-  XML
 }
 
 resource "azurerm_api_management_product_api" "this" {

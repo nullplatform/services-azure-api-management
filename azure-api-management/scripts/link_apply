@@ -1,20 +1,63 @@
 #!/bin/bash
 # shellcheck source-path=SCRIPTDIR
-# link / link-update: hands the API to the linked application through the link's exported
-# attributes (<SLUG>_APIM_API_URL, _APIM_API_PATH). Nothing changes in Azure: the link
-# creates no subscription and grants no role. An application that calls an API with
-# subscription required brings its own subscription key.
+# link / link-update: exposes the paths of the linking application on the service's API.
+# Each route becomes one operation per method, forwarding to the domain of its scope.
+# The link creates no subscription and grants no role: an application that calls an API
+# with subscription required brings its own subscription key.
 set -euo pipefail
 # shellcheck source=lib/context
 source "$SERVICE_PATH/scripts/lib/context"
+# shellcheck source=lib/tofu
+source "$SERVICE_PATH/scripts/lib/tofu"
+# shellcheck source=lib/api
+source "$SERVICE_PATH/scripts/lib/api"
+# shellcheck source=lib/arm
+source "$SERVICE_PATH/scripts/lib/arm"
 # shellcheck source=lib/link
 source "$SERVICE_PATH/scripts/lib/link"
+# shellcheck source=lib/routes
+source "$SERVICE_PATH/scripts/lib/routes"
 
 : "${LINK_ID:?LINK_ID is required}"
+validate_name
 API_URL=$(echo "$STORED" | jq -r '.api_url // empty')
 [ -n "$API_URL" ] || die "the service has no API yet; wait for its creation to finish"
 
-ATTRS=$(echo "$STORED" | jq -c '{apim_api_url: .api_url, apim_api_path: (.path // ""),
-  apim_subscription_required: (if .subscription_required == null then true else .subscription_required end)}')
+read_link
+# The routes this action carries, else the ones the link has.
+ROUTES_INPUT=$(echo "$CONTEXT" | jq -c --argjson link "$LINK" '
+  [.parameters.routes, .parameters.attributes.routes, $link.attributes.routes] | map(select(. != null)) | if length > 0 then .[0] else [] end')
+
+build_link "$ROUTES_INPUT" "$LINK_ID" "$LINK_APPLICATION" "$LINK_DIMENSIONS"
+
+# Last, so that nothing is asked of Azure for a request refused anyway.
+EXISTING=$(list_operations) || die "could not check the routes against the operations of API $API_NAME; nothing was changed"
+assert_operations_free "$OPERATIONS" "$EXISTING" "$LINK_PART"
+
+echo "service=$SERVICE_ID link=$LINK_ID action=$ACTION_TYPE api=$API_NAME application=$LINK_APPLICATION routes=$(echo "$ROUTES" | jq 'length') operations=$(echo "$OPERATIONS" | jq 'length') backends=$(echo "$BACKENDS" | jq -c 'to_entries | map(.value)')"
+
+VARS=$(link_vars "$BACKENDS" "$OPERATIONS")
+
+# Re-imported if the state was lost: what this link asks for now and what it stored before.
+IMPORTS=()
+if [ "$ACTION_TYPE" != "create" ]; then
+  while IFS= read -r import; do
+    [ -n "$import" ] && IMPORTS+=("$import")
+  done < <(link_imports "$(jq -c --argjson link "$LINK" -n '$link.attributes.managed // {}')" "$BACKENDS" "$OPERATIONS")
+fi
+
+run_tofu link "$SERVICE_ID/links/$LINK_ID" apply "$VARS" ${IMPORTS[@]+"${IMPORTS[@]}"}
+
+ATTRS=$(jq -nc \
+  --argjson routes "$ROUTES" \
+  --arg api_url "$API_URL" \
+  --argjson subscription_required "$(echo "$STORED" | jq 'if .subscription_required == null then true else .subscription_required end')" \
+  --argjson operations "$OPERATIONS" \
+  --argjson backends "$BACKENDS" \
+  '{routes: [$routes[] | {path, methods, scope}],
+    endpoints: [$routes[] | $api_url + .path],
+    apim_api_url: $api_url,
+    apim_subscription_required: $subscription_required,
+    managed: {operations: [$operations[].id], backends: ($backends | keys)}}')
 store_link_attributes "$ATTRS"
-echo "Link $LINK_ID: apim_api_url=$API_URL apim_api_path=$(echo "$ATTRS" | jq -r '.apim_api_path')"
+echo "Link $LINK_ID exposes: $(echo "$ATTRS" | jq -r '.endpoints | join(", ")')"

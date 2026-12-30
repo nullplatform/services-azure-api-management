@@ -5,8 +5,7 @@ set -euo pipefail
 # shellcheck source=lib/context
 source "$SERVICE_PATH/scripts/lib/context"
 
-RESULTS=$(echo "$STORED" | jq -c '{path, scope, backend_url, definition_type, routes, openapi_specification,
-  product_id, effective_product_id, subscription_required, display_name, api_url, backend_service_url, api_name, api_id,
-  backend_id, scope_id, gateway_url, api_management_name, resource_group_name}')
+RESULTS=$(echo "$STORED" | jq -c '{path, product_id, effective_product_id, subscription_required, display_name,
+  api_url, api_name, api_id, gateway_url, api_management_name, resource_group_name}')
 np service action update --results "$RESULTS" >/dev/null
 echo "$RESULTS"

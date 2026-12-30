@@ -1,7 +1,7 @@
 #!/bin/bash
 # shellcheck source-path=SCRIPTDIR
-# create / update: the API of this service and its backend, in the configured API
-# Management instance.
+# create / update: the API of this service, in the configured API Management instance.
+# The API is created empty: each link adds the operations of one application to it.
 set -euo pipefail
 # shellcheck source=lib/context
 source "$SERVICE_PATH/scripts/lib/context"
@@ -24,41 +24,11 @@ EFFECTIVE_PRODUCT=$(effective_product "$PRODUCT_ID")
 SUBSCRIPTION_REQUIRED=$(param subscription_required | jq -r 'if . == null then true else . end')
 validate_subscription_required "$SUBSCRIPTION_REQUIRED"
 
-# The backend is a scope or a URL. An action that carries only one of them replaces
-# whatever the service had: the other is not read from the stored service.
-SCOPE=$(param_text scope)
-BACKEND_URL_INPUT=$(param_text backend_url)
-if [ -n "$(action_param_text scope)" ] && [ -z "$(action_param_text backend_url)" ]; then
-  BACKEND_URL_INPUT=""
-elif [ -n "$(action_param_text backend_url)" ] && [ -z "$(action_param_text scope)" ]; then
-  SCOPE=""
-fi
-resolve_backend "$SCOPE" "$BACKEND_URL_INPUT"
-
-# Fixed at creation: an API that changed from a contract to routes would keep the
-# operations the contract imported, which nothing here manages.
-if [ "$IS_SERVICE_CREATE" = "true" ]; then
-  DEFINITION_TYPE=$(param_text definition_type)
-else
-  DEFINITION_TYPE=$(echo "$STORED" | jq -r '.definition_type // ""')
-fi
-DEFINITION_TYPE="${DEFINITION_TYPE:-routes}"
-
-ROUTES=$(param routes | jq -c '. // []')
-OPENAPI_SPECIFICATION=$(param_text openapi_specification)
-OPERATIONS='[]'
-OPENAPI_FORMAT="openapi+json"
-case "$DEFINITION_TYPE" in
-  routes) OPERATIONS=$(operations_of "$ROUTES") ;;
-  openapi) OPENAPI_FORMAT=$(openapi_format_of "$OPENAPI_SPECIFICATION") ;;
-  *) die "definition_type must be routes or openapi, got '$DEFINITION_TYPE'" ;;
-esac
-
 # Last, so that nothing is asked of Azure for a request refused anyway.
 APIS=$(list_apis) || die "could not check the path against the other APIs of $APIM_NAME; nothing was changed"
 assert_path_free "$API_PATH" "$APIS"
 
-echo "service=$SERVICE_ID action=$ACTION_TYPE instance=$APIM_NAME resource_group=$RESOURCE_GROUP api=$API_NAME path=$API_PATH backend=$BACKEND_URL${SCOPE_ID:+ scope=$SCOPE_ID} definition=$DEFINITION_TYPE operations=$(echo "$OPERATIONS" | jq 'length') product=${EFFECTIVE_PRODUCT:-none} subscription_required=$SUBSCRIPTION_REQUIRED"
+echo "service=$SERVICE_ID action=$ACTION_TYPE instance=$APIM_NAME resource_group=$RESOURCE_GROUP api=$API_NAME path=$API_PATH product=${EFFECTIVE_PRODUCT:-none} subscription_required=$SUBSCRIPTION_REQUIRED"
 
 VARS=$(jq -n \
   --arg subscription_id "$SUBSCRIPTION_ID" \
@@ -67,38 +37,22 @@ VARS=$(jq -n \
   --arg api_name "$API_NAME" \
   --arg display_name "$API_DISPLAY_NAME" \
   --arg path "$API_PATH" \
-  --arg backend_url "$BACKEND_URL" \
-  --argjson backend_validate_certificate "$BACKEND_VALIDATE_CERTIFICATE" \
-  --arg definition_type "$DEFINITION_TYPE" \
-  --argjson operations "$OPERATIONS" \
-  --arg openapi_specification "$([ "$DEFINITION_TYPE" = "openapi" ] && printf '%s' "$OPENAPI_SPECIFICATION" || true)" \
-  --arg openapi_format "$OPENAPI_FORMAT" \
   --arg product_id "$EFFECTIVE_PRODUCT" \
   --argjson subscription_required "$SUBSCRIPTION_REQUIRED" \
   --arg gateway_url "$GATEWAY_URL" \
   --arg service_id "$SERVICE_ID" \
   '{subscription_id: $subscription_id, resource_group_name: $resource_group_name,
     api_management_name: $api_management_name, api_name: $api_name, display_name: $display_name,
-    path: $path, backend_url: $backend_url, backend_validate_certificate: $backend_validate_certificate,
-    definition_type: $definition_type, operations: $operations,
-    openapi_specification: $openapi_specification, openapi_format: $openapi_format,
-    product_id: $product_id, subscription_required: $subscription_required,
+    path: $path, product_id: $product_id, subscription_required: $subscription_required,
     gateway_url: $gateway_url, service_id: $service_id}')
 
-# On update the API already belongs to this service: re-import it and its parts if the
-# state was lost, and refuse any change Azure can only make by recreating the API.
+# On update the API already belongs to this service: re-import it if the state was lost,
+# and refuse any change Azure can only make by recreating the API, which would take the
+# operations of every link with it.
 IMPORTS=()
 if [ "$IS_SERVICE_CREATE" = "false" ]; then
-  IMPORTS+=(
-    "azurerm_api_management_backend.this=$BACKEND_ID"
-    "azurerm_api_management_api.this=$API_ID;rev=1"
-    "azurerm_api_management_api_policy.this=$API_ID"
-  )
+  IMPORTS+=("azurerm_api_management_api.this=$API_ID;rev=1")
   [ -z "$EFFECTIVE_PRODUCT" ] || IMPORTS+=("azurerm_api_management_product_api.this[0]=$APIM_ID/products/$EFFECTIVE_PRODUCT/apis/$API_NAME")
-  while IFS= read -r operation; do
-    [ -n "$operation" ] || continue
-    IMPORTS+=("azurerm_api_management_api_operation.this[\"$operation\"]=$API_ID/operations/$operation")
-  done < <(echo "$OPERATIONS" | jq -r '.[].id')
   export TOFU_FORBID_REPLACE="azurerm_api_management_api.this"
 fi
 
@@ -109,31 +63,21 @@ API_GATEWAY_URL=$(tofu -chdir="$TOFU_WORK_DIR" output -raw gateway_url)
 
 ATTRIBUTES=$(jq -n \
   --arg path "$API_PATH" \
-  --arg scope "$SCOPE" \
-  --arg backend_url "$BACKEND_URL_INPUT" \
-  --arg definition_type "$DEFINITION_TYPE" \
-  --argjson routes "$ROUTES" \
-  --arg openapi_specification "$OPENAPI_SPECIFICATION" \
   --arg product_id "$PRODUCT_ID" \
   --arg effective_product_id "$EFFECTIVE_PRODUCT" \
   --argjson subscription_required "$SUBSCRIPTION_REQUIRED" \
   --arg display_name "$DISPLAY_NAME" \
   --arg api_url "$API_URL" \
-  --arg backend_service_url "$BACKEND_URL" \
   --arg api_name "$API_NAME" \
   --arg api_id "$API_ID" \
-  --arg backend_id "$BACKEND_ID" \
-  --arg scope_id "$SCOPE_ID" \
   --arg gateway_url "$API_GATEWAY_URL" \
   --arg api_management_name "$APIM_NAME" \
   --arg resource_group_name "$RESOURCE_GROUP" \
-  '{path: $path, scope: $scope, backend_url: $backend_url, definition_type: $definition_type,
-    routes: $routes, openapi_specification: $openapi_specification, product_id: $product_id,
-    effective_product_id: $effective_product_id, subscription_required: $subscription_required, display_name: $display_name,
-    api_url: $api_url, backend_service_url: $backend_service_url, api_name: $api_name,
-    api_id: $api_id, backend_id: $backend_id, scope_id: $scope_id, gateway_url: $gateway_url,
+  '{path: $path, product_id: $product_id, effective_product_id: $effective_product_id,
+    subscription_required: $subscription_required, display_name: $display_name,
+    api_url: $api_url, api_name: $api_name, api_id: $api_id, gateway_url: $gateway_url,
     api_management_name: $api_management_name, resource_group_name: $resource_group_name}')
 np service patch --id "$SERVICE_ID" --body "$(jq -n --argjson attrs "$ATTRIBUTES" '{attributes: $attrs}')" >/dev/null
 # Also the results of this action, so the action's parameters do not replace what the worker stored.
 np service action update --results "$ATTRIBUTES" >/dev/null
-echo "Service attributes stored: API $API_NAME at $API_URL, forwarding to $BACKEND_URL"
+echo "Service attributes stored: API $API_NAME at $API_URL; link an application to expose its paths on it"
