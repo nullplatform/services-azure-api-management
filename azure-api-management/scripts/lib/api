@@ -31,6 +31,7 @@ no_dot_segments() {
 }
 
 validate_path() {
+  [ -n "$1" ] || die "the path is required: the public path of the API in the gateway, for example orders or sales/orders/v1"
   [[ "$1" =~ ^[A-Za-z0-9]([A-Za-z0-9._/-]*[A-Za-z0-9])?$ ]] && [[ "$1" != *//* ]] && [ "${#1}" -le 400 ] ||
     die "invalid path '$1' (letters, digits, '.', '_', '-' and single '/', for example orders or sales/orders/v1)"
   no_dot_segments "$1" || die "invalid path '$1': a segment cannot be '.' or '..'"

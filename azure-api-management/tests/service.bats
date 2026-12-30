@@ -505,3 +505,15 @@ openapi_parameters() { # <contract>
   service_action create service_apply '{"path":"sales/v1.2/orders","scope":"main","routes":'"$ROUTES"'}'
   [ "$status" -eq 0 ]
 }
+
+@test "spec: the default values satisfy what the schema requires, or the platform refuses the specification" {
+  run jq -e '.attributes as $a | ($a.schema.required // []) - ($a.values | keys) == []' "$BATS_TEST_DIRNAME/../specs/service-spec.json.tpl"
+  [ "$status" -eq 0 ]
+}
+
+@test "create: a service without a path is refused" {
+  service_action create service_apply '{"scope":"main","routes":'"$ROUTES"'}'
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"the path is required"* ]]
+}
+
