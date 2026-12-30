@@ -1,0 +1,126 @@
+#!/bin/bash
+# Sourced by service_apply, after lib/context: turns what the service asks for into what
+# the deployment module takes.
+#
+# - The backend: the domain of the scope chosen, read from the platform on every action
+#   (a scope may get another domain), or the backend URL given instead. The scope is always
+#   one of the service's own application, looked up by slug among its scopes.
+# - The operations: one per method of each route, each with an identifier derived from the
+#   method and the path, so the same route keeps its operation across updates and an
+#   update after a lost state finds it again.
+# - The contract: its format, as the gateway's import names it.
+# shellcheck disable=SC2034  # the variables are read by the scripts that source this file
+
+sha1_hex() {
+  if command -v sha1sum >/dev/null 2>&1; then sha1sum; else shasum -a 1; fi | cut -c1-40
+}
+
+# Prints <path> without the slashes around it, as the gateway stores an API's path.
+normalize_path() {
+  printf '%s' "$1" | sed -E 's#^/+##; s#/+$##'
+}
+
+validate_path() {
+  [[ "$1" =~ ^[A-Za-z0-9]([A-Za-z0-9._/-]*[A-Za-z0-9])?$ ]] && [[ "$1" != *//* ]] && [ "${#1}" -le 400 ] ||
+    die "invalid path '$1' (letters, digits, '.', '_', '-' and single '/', for example orders or sales/orders/v1)"
+}
+
+# The application id in <nrn>, or nothing.
+application_of() {
+  printf '%s' "$1" | jq -Rr 'capture("application=(?<id>[0-9]+)").id // ""'
+}
+
+# Sets BACKEND_URL and SCOPE_ID (empty with a backend URL) from <scope slug> and
+# <backend url>: exactly one of them.
+resolve_backend() {
+  local scope_slug="$1" url="$2" app out matches count domain
+  if [ -n "$scope_slug" ] && [ -n "$url" ]; then
+    die "choose a scope or give a backend URL, not both (scope '$scope_slug', backend URL '$url')"
+  fi
+  if [ -z "$scope_slug" ] && [ -z "$url" ]; then
+    die "the API needs a backend: choose a scope, or give a backend URL"
+  fi
+
+  if [ -n "$url" ]; then
+    [ "$ALLOW_BACKEND_URL" = "true" ] ||
+      die "this installation only publishes scopes: a backend URL is not allowed (APIM_ALLOW_BACKEND_URL)"
+    url="${url%/}"
+    [[ "$url" =~ ^https?://[^/[:space:]]+(/[^[:space:]]*)?$ ]] ||
+      die "invalid backend URL '$url' (for example https://orders.example.com)"
+    BACKEND_URL="$url"
+    SCOPE_ID=""
+    return 0
+  fi
+
+  app=$(application_of "$SERVICE_NRN")
+  [ -n "$app" ] || app=$(echo "$CONTEXT" | jq -r '.tags.application_id // "" | tostring')
+  [[ "$app" =~ ^[0-9]+$ ]] ||
+    die "choosing a scope needs a service that belongs to an application; this one belongs to '${SERVICE_NRN:-nothing}'. Create it in the application, or give a backend URL"
+  out=$(np scope list --application-id "$app" --all --limit 200 --format json 2>&1) ||
+    die "could not list the scopes of application $app: $out"
+  matches=$(printf '%s' "$out" | jq -c --arg slug "$scope_slug" '
+    (if type == "array" then . elif type == "object" and (.results | type) == "array" then .results
+     else error("unexpected np scope list output") end)
+    | [.[] | select((.status // "" | IN("deleted", "deleting")) | not)
+        | select(.slug == $slug)]') ||
+    die "could not read the scopes of application $app"
+  count=$(printf '%s' "$matches" | jq 'length')
+  [ "$count" -gt 0 ] || die "application $app has no scope '$scope_slug'"
+  [ "$count" -eq 1 ] ||
+    die "application $app has $count scopes '$scope_slug' ($(printf '%s' "$matches" | jq -r '[.[].id | tostring] | join(", ")')); rename one of them"
+  domain=$(printf '%s' "$matches" | jq -r '.[0].domain // ""')
+  SCOPE_ID=$(printf '%s' "$matches" | jq -r '.[0].id | tostring')
+  [[ "$domain" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$ ]] ||
+    die "scope '$scope_slug' ($SCOPE_ID) has no domain yet ('$domain'); wait for its creation to finish"
+  BACKEND_URL="$BACKEND_SCHEME://$domain"
+}
+
+# Prints the operations of <routes json> ([{path, methods}]) as a JSON array of
+# {id, method, path}, after checking them: the form enforces the same in the UI, this
+# guards the API.
+operations_of() {
+  local routes="$1" invalid duplicated method path id name ops=()
+  printf '%s' "$routes" | jq -e 'type == "array"' >/dev/null 2>&1 || die "routes must be a list"
+  invalid=$(printf '%s' "$routes" | jq -r '
+    [.[] | select((type != "object")
+        or ((.path // "" | tostring | test("^/[A-Za-z0-9_.{}/*-]*$")) | not)
+        or ((.methods | type) != "array") or ((.methods | length) == 0)
+        or (any(.methods[]; (tostring | ascii_upcase | IN("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS")) | not)))
+      | tojson] | join("; ")') || die "could not read the routes"
+  [ -z "$invalid" ] ||
+    die "invalid route(s): $invalid. Each needs a path starting with / and at least one method (GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS)"
+  [ "$(printf '%s' "$routes" | jq 'length')" -gt 0 ] || die "the routes definition needs at least one route"
+  duplicated=$(printf '%s' "$routes" | jq -r '
+    [.[] | .path as $p | .methods[] | "\(ascii_upcase) \($p)"] | group_by(.) | map(select(length > 1) | .[0]) | join(", ")')
+  [ -z "$duplicated" ] || die "route(s) given more than once: $duplicated"
+
+  while IFS=$'\t' read -r method path; do
+    [ -n "$method" ] || continue
+    name=$(printf '%s' "$path" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9]/-/g; s/--*/-/g; s/^-*//' | cut -c1-60 | sed 's/-*$//')
+    id="$(printf '%s' "$method" | tr '[:upper:]' '[:lower:]')-${name:-root}-$(printf '%s %s' "$method" "$path" | sha1_hex | cut -c1-8)"
+    ops+=("$(jq -nc --arg id "$id" --arg method "$method" --arg path "$path" '{id: $id, method: $method, path: $path}')")
+  done < <(printf '%s' "$routes" | jq -r '.[] | .path as $p | .methods[] | "\(ascii_upcase)\t\($p)"')
+  printf '%s\n' "${ops[@]}" | jq -sc .
+}
+
+# Prints the import format of <contract>: openapi+json (OpenAPI 3, JSON), swagger-json
+# (Swagger 2, JSON) or openapi (OpenAPI 3, YAML).
+openapi_format_of() {
+  local contract="$1" kind
+  [ -n "$(printf '%s' "$contract" | tr -d '[:space:]')" ] || die "the openapi definition needs the OpenAPI contract"
+  if kind=$(printf '%s' "$contract" | jq -r 'if type != "object" then "other" elif (.openapi | type) == "string" then "openapi" elif (.swagger | type) == "string" then "swagger" else "other" end' 2>/dev/null); then
+    case "$kind" in
+      openapi) echo "openapi+json" ;;
+      swagger) echo "swagger-json" ;;
+      *) die "the contract is JSON but not OpenAPI: it has no openapi or swagger version" ;;
+    esac
+    return 0
+  fi
+  if printf '%s\n' "$contract" | grep -qE "^openapi:[[:space:]]*[\"']?3"; then
+    echo "openapi"
+  elif printf '%s\n' "$contract" | grep -qE '^swagger:'; then
+    die "a Swagger 2 contract must be JSON; convert it, or give it as OpenAPI 3"
+  else
+    die "the contract is neither JSON nor OpenAPI 3 YAML (no top-level 'openapi: 3...' line)"
+  fi
+}

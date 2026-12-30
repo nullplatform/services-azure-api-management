@@ -1,38 +1,227 @@
-# my-service
+# services-azure-api-management
 
-Template for new nullplatform `services-*` repositories: the CI every service repo needs and the minimal structure the agent runs. Everything specific to your service is yours to add.
+Nullplatform **dependency service** that publishes an API in an **existing Azure API Management instance**,
+forwarding to a **nullplatform scope**. One service is one API: its backend (the domain of the scope), its
+public path, its operations (a list of routes, or an OpenAPI contract imported whole), and optionally its place
+in a product of the instance. Nothing is typed twice: the domain is read from the scope.
 
-## Start here
+The service manages its own API and backend, nothing else. The instance, its products, its subscriptions and
+their keys, and the policies of the instance and of its products belong to whoever runs the instance.
 
-1. Replace `my-service` everywhere with your service slug (directory, `Dockerfile`, `mise.toml`, specs, `.github/workflows/*`):
-   ```bash
-   git mv my-service <slug>
-   grep -rl my-service . --exclude-dir=.git | xargs perl -pi -e 's/my-service/<slug>/g'
-   ```
-   Then set the display name (`"name": "My Service"`) in `<slug>/specs/service-spec.json.tpl`, and its `selectors`
-   (`category`, `sub_category`, `provider`) there and in `<slug>/specs/links/*.json.tpl` — the template's `Other` / `Other` / `AWS`
-   is what the nullplatform catalog and the docs [Sample services](https://docs.nullplatform.com/docs/services/sample-services) page show.
-   Keep the repository named `services-<slug>`: the docs catalog finds sample repositories by that prefix once they
-   have a release. A one-line GitHub description is welcome (`gh repo edit nullplatform/<repo> --description "..."`).
-   The release is skipped, with a warning on the run, while any template placeholder is left.
-2. Add the **Public ECR** service to the application in nullplatform. It creates the ECR Public repository and the publisher role; then set the secret and variable in [Publishing](#publishing).
-3. Write your steps in `<slug>/scripts/` and wire them in `<slug>/workflows/*.yaml`; define attributes in `<slug>/specs/`.
-4. Merge to `main` with a `feat:` or `fix:` commit: release-please opens the release PR, and merging it publishes the image.
+## What it does
+
+| Capability | Notes |
+| :---- | :---- |
+| Backend | One per service, pointing at `https://<domain of the scope>`. The scope is one of the service's application, chosen in the form; its domain is read from nullplatform on every create and update. A backend URL can be given instead of a scope (unless the platform turns that off) |
+| API | One per service, on the public path given (`<gateway URL>/<path>`), HTTPS only. The gateway removes the path before forwarding and sends the backend's host name as `Host`, which is what routes the request inside the cluster: the service sets no header |
+| Operations | `routes`: one operation per method of each route (`/orders/{id}`, `/files/*`). `openapi`: the contract (OpenAPI 3 as JSON or YAML, Swagger 2 as JSON) is imported whole, and each update **replaces every operation** with the contract's. The choice is fixed at creation |
+| Policy | One API-level policy that sends every operation to the service's backend (`set-backend-service`), around `<base />`, so the policies of the instance and of the product still apply |
+| Product | Optional: the API is added to an existing product, by its identifier, and takes its policies and subscriptions |
+| Subscription | `subscription_required` (default `true`). The service creates no subscription and hands out no key |
+| Names | API and backend are both named `<service slug>-<first 8 characters of the service id>`: identifiers are unique in the instance, which several teams may share |
+| Delete | Refused while applications are still linked; then deletes the API (with its operations, its policy and its place in the product) and the backend |
+| State | OpenTofu, in an Azure Storage container when configured (key `azure-api-management/<service id>/api.tfstate`), on the worker's disk otherwise. Update and delete re-import their resources when the local state was lost |
+
+The form of the service:
+
+| Field | Editable | Notes |
+| :---- | :---- | :---- |
+| Path | create, update | Required. Unique in the instance: Azure refuses a path another API has |
+| Scope | create, update | The scope the API forwards to. Leave empty only to give a backend URL |
+| Backend URL | create, update | Instead of a scope |
+| Definition | create | `routes` (default) or `openapi` |
+| Routes | create, update | With `routes`: path (URL template relative to the API's path) and methods |
+| OpenAPI contract | create, update | With `openapi`: the contract as text |
+| Product | create, update | Identifier of an existing product, not its display name |
+| Subscription required | create, update | Default `true` |
+| Display name | create, update | Empty uses the service name |
+
+After each create or update the service shows the API URL, the URL it forwards to, the identifiers of the API
+and the backend, the scope id and the instance.
+
+### Not supported yet
+
+- a different destination per operation: every operation of an API goes to the same backend;
+- policies of your own, on the API or on an operation (the API-level policy is the service's);
+- creating products or subscriptions, or handing a subscription key to an application;
+- a client certificate, or any credential, from the gateway to the backend;
+- revisions and versions (version sets): the API is always revision 1, unversioned;
+- creating or changing the API Management instance;
+- HTTP (non-TLS) on the gateway side, WebSocket, GraphQL and SOAP APIs;
+- following the scope: when a scope gets another domain, update the service to point the backend at it.
+
+Two limits worth knowing: a contract travels inside the action, so it must stay well under 100 KB; and a link
+receives the URL the API had when it was linked or last updated, so update the links after changing the path.
+
+## Links
+
+**Connect** (`unique`: one per application) hands the API to an application that calls it. It changes nothing
+in Azure: no role, no subscription. An application calling an API with subscription required brings its own
+subscription key (a parameter of the application).
+
+The application receives these variables. nullplatform names each one `<service slug>_<attribute>` in upper
+case, so a service `orders` delivers `ORDERS_APIM_API_URL`:
+
+| Variable | Value |
+| :---- | :---- |
+| `<SLUG>_APIM_API_URL` | `<gateway URL>/<path>` |
+| `<SLUG>_APIM_API_PATH` | The public path of the API |
 
 ## Layout
 
 ```
-my-service/
+azure-api-management/
   entrypoint/   entrypoint (agent calls it), service and link (route an action to its workflow)
-  workflows/    one YAML per action: create, update, delete, link, link-update, unlink
-  scripts/      the steps the workflows run (example is a placeholder)
-  specs/        service-spec.json.tpl and links/connect.json.tpl
-  values.yaml   static configuration for the workflows
-Dockerfile      worker image on the shared worker-bridge base
+  workflows/    one YAML per action: create, update, delete, read, link, link-update, unlink
+  scripts/      one script per action; lib/context (configuration, the service's API), lib/api (backend, operations, contract), lib/link and lib/tofu
+  deployment/   OpenTofu: the backend, the API, its operations, its policy and its product link
+  specs/        service-spec.json.tpl, links/connect.json.tpl and requirements/azure (the worker's Azure roles)
+  publish/      publishes the service as the package np-azure-api-management (release workflow only)
+  tests/        bats tests of the scripts, with np and tofu stubbed
+  values.yaml   static configuration, optional
+Dockerfile      worker image: worker-bridge + OpenTofu + this service
 mise.toml       run it on your machine as a package (`np package run`)
 ```
 
-A custom action slug `foo` runs `workflows/foo.yaml`.
+## Configuration
+
+The worker's environment, set by the organization when installing (see below). The API Management instance is
+never a field of the form: a developer cannot point a service at another instance.
+
+| Variable | Required | Purpose |
+| :---- | :---- | :---- |
+| `APIM_NAME` | yes | The existing API Management instance the APIs are published in |
+| `APIM_RESOURCE_GROUP` | yes, or `RESOURCE_GROUP` | The resource group of that instance |
+| `APIM_SUBSCRIPTION_ID` | no | The subscription of that instance, when it is not the worker's |
+| `AZURE_SUBSCRIPTION_ID` | yes, or `ARM_SUBSCRIPTION_ID` | The worker's subscription. The workload identity webhook does not set it |
+| `APIM_GATEWAY_URL` | no | Public base URL of the gateway, when clients reach it through a custom domain or another entry point; defaults to the instance's own gateway URL |
+| `APIM_BACKEND_SCHEME` | no | Scheme towards the domain of a scope: `https` (default) or `http` |
+| `APIM_BACKEND_VALIDATE_CERTIFICATE` | no | Whether the gateway validates the backend's certificate chain and name; default `true`. With a private certificate authority, add it to the instance instead of turning this off |
+| `APIM_ALLOW_BACKEND_URL` | no | Whether a service may give a backend URL instead of a scope; default `true`. `false` limits the gateway to the domains of nullplatform scopes |
+| `AZURE_FEDERATED_TOKEN_FILE`, `AZURE_CLIENT_ID`, `AZURE_TENANT_ID` | workload identity (recommended) | Set by the AKS workload identity webhook when the worker runs with a federated ServiceAccount; nothing to configure by hand. See [Azure identity](#azure-identity) |
+| `ARM_CLIENT_ID`, `ARM_CLIENT_SECRET`, `ARM_TENANT_ID` | client secret, instead | A service principal (`AZURE_*` names work too). Used only when there is no federated token |
+| `AZURE_TFSTATE_STORAGE_ACCOUNT`, `AZURE_TFSTATE_CONTAINER` | no, but set them beyond a trial | Where the OpenTofu state lives. Without them it stays on the worker's disk and is lost with the pod |
+| `AZURE_TFSTATE_RESOURCE_GROUP` | no | Resource group of that storage account; defaults to the instance's |
+
+[`values.yaml`](./azure-api-management/values.yaml) can pin any of these settings; a value there wins over the
+environment.
+
+The gateway must resolve and reach the domain of each scope: an instance inside (or peered with) the cluster's
+network, with the private DNS zone of the scopes linked to it.
+
+## Install in your organization
+
+The service is published as the package `np-azure-api-management` (specification "Azure API Management"),
+visible to every organization. How installing a package works, how to upgrade and when to fork instead are in
+the [package installation guide](https://docs.nullplatform.com/docs/packages/install).
+
+Installing it touches two layers:
+
+| Layer | What | Module |
+| :---- | :---- | :---- |
+| infrastructure (Azure credentials) | The worker's identity, its role on the API Management instance and on the tfstate container | [`azure-api-management/specs/requirements/azure`](./azure-api-management/specs/requirements/azure) |
+| nullplatform (nullplatform API key) | The installation of the package and the agent channel | tofu-modules' `service_package_installation` |
+
+Pick ONE release of this repository and use its version in every `ref` and `package_version` below: the roles
+are the ones the worker of that same release needs.
+
+```hcl
+# ── infrastructure layer ─────────────────────────────────────────────
+# Run with an identity that can create role definitions on the instance's resource group and role
+# assignments on the instance (Owner or User Access Administrator on the resource group) and, with
+# workload_identity, managed identities in the identity's resource group (Managed Identity
+# Contributor there).
+module "api_management_requirements" {
+  source = "git::https://github.com/nullplatform/services-azure-api-management.git//azure-api-management/specs/requirements/azure?ref=vX.Y.Z"
+
+  # The worker's identity for AKS Workload Identity, created here (see "Azure identity").
+  # For an identity managed elsewhere, set principal_id = "<its object id>" instead.
+  workload_identity = {
+    resource_group_name  = "<resource group of the identity>"
+    location             = "<region>"
+    oidc_issuer_url      = "<the AKS cluster's oidc_issuer_url>"
+    kubernetes_namespace = "<the agent's worker namespace>"
+  }
+
+  api_management_id    = "<resource id of the API Management instance>"
+  tfstate_container_id = "<the tfstate container's Resource Manager id>" # null without Azure state
+}
+
+# ── agent ────────────────────────────────────────────────────────────
+# In tofu-modules' nullplatform/agent (v9.28.0 or later): the worker runs with its own
+# ServiceAccount, federated with the managed identity; the module labels the pod for
+# workload identity. The package must NOT also be in worker_orchestrated_packages.
+  worker_service_accounts = [module.api_management_requirements.worker_service_account]
+
+  worker = {
+    patches = [{
+      target = { package = "np-azure-api-management" }
+      merge = {
+        spec = {
+          containers = [{
+            name = "worker"
+            env = [
+              { name = "AZURE_SUBSCRIPTION_ID",         value = "<subscription id>" },
+              { name = "APIM_NAME",                     value = "<API Management instance>" },
+              { name = "APIM_RESOURCE_GROUP",           value = "<its resource group>" },
+              { name = "AZURE_TFSTATE_STORAGE_ACCOUNT", value = "<tfstate account>" },
+              { name = "AZURE_TFSTATE_CONTAINER",       value = "<tfstate container>" },
+              { name = "AZURE_TFSTATE_RESOURCE_GROUP",  value = "<tfstate account's resource group>" },
+            ]
+          }]
+        }
+      }
+    }]
+  }
+
+# ── nullplatform layer ───────────────────────────────────────────────
+module "azure_api_management" {
+  source = "git::https://github.com/nullplatform/tofu-modules.git//nullplatform/service_package_installation?ref=v9.16.0"
+
+  nrn                  = var.nrn
+  package_slug         = "np-azure-api-management"
+  package_version      = "X.Y.Z" # a release of this repository, without the v
+  agent_tags_selectors = { cluster = "runtime" } # must match the agent's TAGS
+}
+```
+
+Prerequisites: an agent whose `TAGS` match the channel's `tags_selectors`, with
+`public.ecr.aws/nullplatform/*` in `worker.allowedRegistries`; the API Management instance, able to resolve and
+reach the scopes' domains; and, to add APIs to a product, the product.
+
+### Azure identity
+
+The worker authenticates with **AKS Workload Identity**: no client secret exists to store or rotate. With
+`workload_identity` set, the [requirements module](./azure-api-management/specs/requirements/azure) creates
+a user-assigned managed identity (`id-np-worker-azure-api-management` by default), its federated credential
+for `system:serviceaccount:<kubernetes_namespace>:np-worker-azure-api-management`, and the output
+`worker_service_account`, the `worker_service_accounts` entry of the agent. The cluster needs its OIDC issuer
+and workload identity on. When `AZURE_FEDERATED_TOKEN_FILE` is set the service uses workload identity and
+ignores any client secret in the environment; otherwise it needs `ARM_CLIENT_SECRET`.
+
+### Azure permissions
+
+The [requirements module](./azure-api-management/specs/requirements/azure) grants the worker's identity:
+
+- **on the API Management instance only**, a custom role (defined on the instance's resource group, where
+  Azure allows custom roles to be assigned from) with what publishing an API takes: read the instance; manage
+  `apis` with their operations and policies; read, write and delete `backends`; read `products` and add or
+  remove an API in them;
+- `Storage Blob Data Contributor` on the tfstate container, when used.
+
+The role cannot change the instance, its products, its subscriptions or their keys, its named values, its
+certificates or its global policy. It does reach every API and backend of the instance, not only the ones this
+service created: the service only ever touches the API and the backend named after its own service id. The
+built-in `API Management Service Contributor` would also work and is far wider (it manages the whole
+instance); prefer the custom role. Nothing at subscription level: the provider does not register resource
+providers.
+
+## Tests
+
+```bash
+bats azure-api-management/tests                           # scripts, np and tofu stubbed
+for m in deployment specs/requirements/azure; do (cd azure-api-management/$m && tofu init -backend=false && tofu test); done
+```
 
 ## Run locally as a package
 
@@ -43,7 +232,7 @@ no publish. The two tasks in `mise.toml` are the whole contract with the CLI:
 
 | Command | Runs | Does |
 |---|---|---|
-| `np package build --image` | `mise run build:image` | Builds `my-service-worker:dev` |
+| `np package build --image` | `mise run build:image` | Builds `azure-api-management-worker:dev` |
 | `np package run` | `mise run run` | Builds the image, then starts the local agent |
 
 Prerequisites: **Docker** with host networking (Linux as is; on Docker Desktop
@@ -58,11 +247,11 @@ np package run --help                                                   # must l
 
 ```bash
 export NP_API_KEY=...
-eval "$(aws configure export-credentials --format env)"   # cloud credentials as variables
+export ARM_CLIENT_ID=... ARM_CLIENT_SECRET=... ARM_TENANT_ID=... ARM_SUBSCRIPTION_ID=... APIM_NAME=... APIM_RESOURCE_GROUP=...
 np package run --log-level DEBUG                          # Ctrl+C to stop
 ```
 
-The agent is tagged `package:my-service` and `local:<your user>`. It receives an
+The agent is tagged `package:azure-api-management` and `local:<your user>`. It receives an
 action only when the service's notification channel selects those tags, so
 point a channel at `local:<your user>` to route work to your machine.
 
@@ -80,7 +269,7 @@ pass `--no-forward-env` to forward nothing.
 |---|---|---|
 | `NP_API_KEY` | required | The key the agent registers with (`--api-key` also sets it) |
 | `NP_LOG_LEVEL` | `INFO` | Agent log level (`--log-level` also sets it) |
-| `NP_PACKAGE_SLUG` | `my-service` | The slug in the `package:<slug>` tag, when published under another slug |
+| `NP_PACKAGE_SLUG` | `azure-api-management` | The slug in the `package:<slug>` tag, when published under another slug |
 | `NP_LOCAL_USER` | `$USER` | The value of the `local:<user>` tag |
 | `NP_AGENT_IMAGE` | `controlplane-agent:latest` | The agent image; needs worker rules (0.11.1+) |
 

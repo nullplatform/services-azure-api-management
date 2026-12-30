@@ -1,0 +1,20 @@
+#!/bin/bash
+# shellcheck source-path=SCRIPTDIR
+# link / link-update: hands the API to the linked application through the link's exported
+# attributes (<SLUG>_APIM_API_URL, _APIM_API_PATH). Nothing changes in Azure: the link
+# creates no subscription and grants no role. An application that calls an API with
+# subscription required brings its own subscription key.
+set -euo pipefail
+# shellcheck source=lib/context
+source "$SERVICE_PATH/scripts/lib/context"
+# shellcheck source=lib/link
+source "$SERVICE_PATH/scripts/lib/link"
+
+: "${LINK_ID:?LINK_ID is required}"
+API_URL=$(echo "$STORED" | jq -r '.api_url // empty')
+[ -n "$API_URL" ] || die "the service has no API yet; wait for its creation to finish"
+
+ATTRS=$(echo "$STORED" | jq -c '{apim_api_url: .api_url, apim_api_path: (.path // ""),
+  apim_subscription_required: (if .subscription_required == null then true else .subscription_required end)}')
+store_link_attributes "$ATTRS"
+echo "Link $LINK_ID: apim_api_url=$API_URL apim_api_path=$(echo "$ATTRS" | jq -r '.apim_api_path')"

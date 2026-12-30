@@ -1,0 +1,36 @@
+# Azure API Management service: static configuration, not shown in the UI.
+#
+# EVERY KEY IS OPTIONAL and the file can stay as shipped. A value set here wins over the
+# worker environment (it is a pin); an organization normally sets the environment of the
+# np-azure-api-management worker instead (README, Install) and never edits this file.
+#
+# NEVER put a secret here: the file is committed and baked into the image.
+
+# Existing API Management instance the APIs are published in. The service never creates,
+# changes or deletes the instance. Otherwise from $APIM_NAME.
+api_management_name: ""
+
+# Resource group of that instance. Otherwise from $APIM_RESOURCE_GROUP, then
+# $RESOURCE_GROUP (the one a nullplatform Azure agent already carries).
+resource_group_name: ""
+
+# Subscription of that instance, when it is not the worker's. Otherwise from
+# $APIM_SUBSCRIPTION_ID, then the worker's subscription.
+subscription_id: ""
+
+# Public base URL of the gateway, when clients reach it through a custom domain or
+# another entry point. Otherwise from $APIM_GATEWAY_URL, then the instance's own gateway
+# URL.
+gateway_url: ""
+
+# Scheme the gateway uses towards the domain of a scope: https or http. Otherwise from
+# $APIM_BACKEND_SCHEME, then https.
+backend_scheme: ""
+
+# Whether the gateway validates the certificate of the backend: true or false. Otherwise
+# from $APIM_BACKEND_VALIDATE_CERTIFICATE, then true.
+backend_validate_certificate: ""
+
+# Whether a service may give a backend URL instead of choosing a scope: true or false.
+# Otherwise from $APIM_ALLOW_BACKEND_URL, then true.
+allow_backend_url: ""

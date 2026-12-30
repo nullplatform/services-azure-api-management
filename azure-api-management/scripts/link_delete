@@ -1,0 +1,9 @@
+#!/bin/bash
+# shellcheck source-path=SCRIPTDIR
+# unlink: the link changed nothing in Azure, so there is nothing to undo.
+set -euo pipefail
+# shellcheck source=lib/context
+source "$SERVICE_PATH/scripts/lib/context"
+
+: "${LINK_ID:?LINK_ID is required}"
+echo "Link $LINK_ID removed"
