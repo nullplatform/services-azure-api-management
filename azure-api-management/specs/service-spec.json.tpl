@@ -23,7 +23,7 @@
           "type": "string",
           "title": "Path",
           "description": "Public path of the API in the gateway: the API answers on <gateway URL>/<path>. The gateway removes it before forwarding. It must not start nor continue the path of another API of the instance (with orders in use, orders/v1 is refused). Letters, digits, '.', '_', '-' and '/', for example orders or sales/orders/v1",
-          "pattern": "^/?[A-Za-z0-9]([A-Za-z0-9._/-]*[A-Za-z0-9])?/?$",
+          "pattern": "^(?!.*(^|/)\\.{1,2}(/|$))/?[A-Za-z0-9]([A-Za-z0-9._/-]*[A-Za-z0-9])?/?$",
           "maxLength": 400,
           "editableOn": ["create", "update"],
           "visibleOn": ["create", "update", "read"],

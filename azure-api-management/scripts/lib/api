@@ -23,9 +23,25 @@ normalize_path() {
   printf '%s' "$1" | sed -E 's#^/+##; s#/+$##'
 }
 
+# Fails when a segment of <path> is . or ..: a client or a proxy in front of the gateway
+# may resolve it, and the path the prefix and overlap guards compared is then not the
+# path requests arrive on.
+no_dot_segments() {
+  [[ "/$1/" != */./* ]] && [[ "/$1/" != */../* ]]
+}
+
 validate_path() {
   [[ "$1" =~ ^[A-Za-z0-9]([A-Za-z0-9._/-]*[A-Za-z0-9])?$ ]] && [[ "$1" != *//* ]] && [ "${#1}" -le 400 ] ||
     die "invalid path '$1' (letters, digits, '.', '_', '-' and single '/', for example orders or sales/orders/v1)"
+  no_dot_segments "$1" || die "invalid path '$1': a segment cannot be '.' or '..'"
+}
+
+# An API without a subscription answers anyone who reaches the gateway, whatever product
+# it is in: the platform decides whether a service may publish one (ALLOW_ANONYMOUS).
+validate_subscription_required() {
+  [[ "$1" =~ ^(true|false)$ ]] || die "subscription_required must be true or false, got '$1'"
+  [ "$1" = "true" ] || [ "$ALLOW_ANONYMOUS" = "true" ] ||
+    die "this installation does not publish APIs without a subscription (APIM_ALLOW_ANONYMOUS): leave 'Subscription required' on, or ask the platform team to allow it"
 }
 
 # Fails unless every segment of <prefix> opens <path>, segment by segment and ignoring

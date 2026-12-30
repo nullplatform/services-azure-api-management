@@ -22,7 +22,7 @@ API_DISPLAY_NAME="${DISPLAY_NAME:-${SERVICE_NAME:-$SERVICE_SLUG}}"
 PRODUCT_ID=$(param_text product_id)
 EFFECTIVE_PRODUCT=$(effective_product "$PRODUCT_ID")
 SUBSCRIPTION_REQUIRED=$(param subscription_required | jq -r 'if . == null then true else . end')
-[[ "$SUBSCRIPTION_REQUIRED" =~ ^(true|false)$ ]] || die "subscription_required must be true or false, got '$SUBSCRIPTION_REQUIRED'"
+validate_subscription_required "$SUBSCRIPTION_REQUIRED"
 
 # The backend is a scope or a URL. An action that carries only one of them replaces
 # whatever the service had: the other is not read from the stored service.

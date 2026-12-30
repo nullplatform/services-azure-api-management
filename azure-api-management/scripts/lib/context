@@ -44,6 +44,8 @@ BACKEND_URL_ALLOWED_HOSTS="${BACKEND_URL_ALLOWED_HOSTS:-${APIM_BACKEND_URL_ALLOW
 PATH_PREFIX=$(yaml_value path_prefix)
 PATH_PREFIX="${PATH_PREFIX:-${APIM_PATH_PREFIX:-}}"
 PATH_PREFIX=$(printf '%s' "$PATH_PREFIX" | sed -E 's#^/+##; s#/+$##')
+ALLOW_ANONYMOUS=$(yaml_value allow_anonymous)
+ALLOW_ANONYMOUS="${ALLOW_ANONYMOUS:-${APIM_ALLOW_ANONYMOUS:-false}}"
 ALLOWED_PRODUCTS=$(yaml_value allowed_products)
 ALLOWED_PRODUCTS="${ALLOWED_PRODUCTS:-${APIM_ALLOWED_PRODUCTS:-}}"
 DEFAULT_PRODUCT=$(yaml_value default_product)
@@ -93,6 +95,8 @@ SUBSCRIPTION_ID="${APIM_SUBSCRIPTION_PIN:-${APIM_SUBSCRIPTION_ID:-$WORKER_SUBSCR
 [[ "$ALLOW_BACKEND_URL" =~ ^(true|false)$ ]] || die "APIM_ALLOW_BACKEND_URL must be true or false, got '$ALLOW_BACKEND_URL'"
 [[ "$BACKEND_URL_ALLOWED_HOSTS" =~ ^[A-Za-z0-9.*,[:space:]-]*$ ]] || die "invalid APIM_BACKEND_URL_ALLOWED_HOSTS '$BACKEND_URL_ALLOWED_HOSTS' (comma-separated domains, for example example.com,apis.example.org)"
 [ -z "$PATH_PREFIX" ] || { [[ "$PATH_PREFIX" =~ ^[A-Za-z0-9]([A-Za-z0-9._/-]*[A-Za-z0-9])?$ ]] && [[ "$PATH_PREFIX" != *//* ]]; } || die "invalid APIM_PATH_PREFIX '$PATH_PREFIX' (for example teams/payments)"
+[[ "/$PATH_PREFIX/" != */./* ]] && [[ "/$PATH_PREFIX/" != */../* ]] || die "invalid APIM_PATH_PREFIX '$PATH_PREFIX': a segment cannot be '.' or '..'"
+[[ "$ALLOW_ANONYMOUS" =~ ^(true|false)$ ]] || die "APIM_ALLOW_ANONYMOUS must be true or false, got '$ALLOW_ANONYMOUS'"
 [[ "$ALLOWED_PRODUCTS" =~ ^[A-Za-z0-9_,[:space:]-]*$ ]] || die "invalid APIM_ALLOWED_PRODUCTS '$ALLOWED_PRODUCTS' (comma-separated product identifiers)"
 [ -z "$DEFAULT_PRODUCT" ] || [[ "$DEFAULT_PRODUCT" =~ ^[A-Za-z0-9]([A-Za-z0-9_-]{0,254}[A-Za-z0-9])?$ ]] || die "invalid APIM_DEFAULT_PRODUCT '$DEFAULT_PRODUCT' (the product's identifier in the instance)"
 
@@ -148,7 +152,7 @@ BACKEND_ID="$APIM_ID/backends/$API_NAME"
 
 export SERVICE_ID SERVICE_SLUG SERVICE_NAME SERVICE_NRN ACTION_ID ACTION_TYPE LINK_ID
 export APIM_NAME RESOURCE_GROUP SUBSCRIPTION_ID GATEWAY_URL BACKEND_SCHEME BACKEND_VALIDATE_CERTIFICATE ALLOW_BACKEND_URL
-export BACKEND_URL_ALLOWED_HOSTS PATH_PREFIX ALLOWED_PRODUCTS DEFAULT_PRODUCT
+export BACKEND_URL_ALLOWED_HOSTS PATH_PREFIX ALLOWED_PRODUCTS DEFAULT_PRODUCT ALLOW_ANONYMOUS
 export API_NAME APIM_ID API_ID BACKEND_ID
 
 # Validates the API identifier before it reaches tofu.

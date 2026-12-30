@@ -17,7 +17,7 @@ their keys, and the policies of the instance and of its products belong to whoev
 | Operations | `routes`: one operation per method of each route (`/orders/{id}`, `/files/*`). `openapi`: the contract (OpenAPI 3 as JSON or YAML, Swagger 2 as JSON) is imported whole, and each update **replaces every operation** with the contract's. The choice is fixed at creation |
 | Policy | One API-level policy that sends every operation to the service's backend (`set-backend-service`), around `<base />`, so the policies of the instance and of the product still apply |
 | Product | Optional: the API is added to an existing product, by its identifier, and takes its policies and subscriptions. Only products the platform lists can be chosen; the platform can also set a default product for the APIs that choose none |
-| Subscription | `subscription_required` (default `true`). The service creates no subscription and hands out no key |
+| Subscription | `subscription_required` (default `true`; `false` only when the platform sets `APIM_ALLOW_ANONYMOUS`). The service creates no subscription and hands out no key |
 | Names | API and backend are both named `<service slug>-<first 8 characters of the service id>`: identifiers are unique in the instance, which several teams may share |
 | Delete | Refused while applications are still linked; then deletes the API (with its operations, its policy and its place in the product) and the backend |
 | State | OpenTofu, in an Azure Storage container when configured (key `azure-api-management/<service id>/api.tfstate`), on the worker's disk otherwise. Update and delete re-import their resources when the local state was lost |
@@ -103,6 +103,7 @@ never a field of the form: a developer cannot point a service at another instanc
 | `APIM_PATH_PREFIX` | no | A prefix every API path of this installation must start with, for example `teams/payments`. Empty by default |
 | `APIM_ALLOWED_PRODUCTS` | no | Identifiers of the products a service may add its API to, comma-separated, exact match. Empty by default: the product field cannot be used |
 | `APIM_DEFAULT_PRODUCT` | no | Identifier of the product an API goes in when its service chooses none, so every API starts with that product's policies. Empty by default. It need not be in `APIM_ALLOWED_PRODUCTS` |
+| `APIM_ALLOW_ANONYMOUS` | no | `true` lets a service publish an API without a subscription (`subscription_required` false). `false` by default: such an API answers anyone who reaches the gateway, whatever product it is in |
 | `AZURE_FEDERATED_TOKEN_FILE`, `AZURE_CLIENT_ID`, `AZURE_TENANT_ID` | workload identity (recommended) | Set by the AKS workload identity webhook when the worker runs with a federated ServiceAccount; nothing to configure by hand. See [Azure identity](#azure-identity) |
 | `ARM_CLIENT_ID`, `ARM_CLIENT_SECRET`, `ARM_TENANT_ID` | client secret, instead | A service principal (`AZURE_*` names work too). Used only when there is no federated token |
 | `AZURE_TFSTATE_STORAGE_ACCOUNT`, `AZURE_TFSTATE_CONTAINER` | no, but set them beyond a trial | Where the OpenTofu state lives. Without them it stays on the worker's disk and is lost with the pod |
@@ -138,8 +139,14 @@ form.
   `APIM_PATH_PREFIX` also keeps an installation inside its own part of the gateway.
 - **Which product an API joins.** A product brings its policies and opens the API to its subscriptions. A
   service can only choose a product of `APIM_ALLOWED_PRODUCTS`; with none listed, the field is refused.
-  `APIM_DEFAULT_PRODUCT` puts every API that chooses none in a product, so no API starts without the
-  authentication of that product.
+  `APIM_DEFAULT_PRODUCT` puts every API that chooses none in a product.
+- **Whether an API can be anonymous.** A product only protects an API that requires a subscription: with
+  `subscription_required` false the API answers anyone who reaches the gateway. A service can only turn it off
+  when the platform sets `APIM_ALLOW_ANONYMOUS`. Authentication that must hold for every API belongs in the
+  instance's global policy, which the service cannot change.
+- **Dot segments.** A path with a `.` or `..` segment is refused, in the service's path and in
+  `APIM_PATH_PREFIX`: something in front of the gateway could resolve it, and the guards above would have
+  compared a path requests do not arrive on.
 - **Which API a service touches.** Only the API and the backend named after its own service id, whatever the
   action or the stored attributes say.
 

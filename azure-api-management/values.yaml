@@ -51,3 +51,8 @@ allowed_products: ""
 # Identifier of the product an API goes in when its service chooses none. Otherwise from
 # $APIM_DEFAULT_PRODUCT; empty adds it to none.
 default_product: ""
+
+# Whether a service may publish an API without a subscription
+# (subscription_required false): it answers anyone who reaches the gateway,
+# whatever product it is in. From $APIM_ALLOW_ANONYMOUS; false by default.
+allow_anonymous: ""

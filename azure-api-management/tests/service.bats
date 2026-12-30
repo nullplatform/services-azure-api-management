@@ -300,7 +300,7 @@ openapi_parameters() { # <contract>
 }
 
 @test "create: product, subscription and display name come from the parameters" {
-  export APIM_ALLOWED_PRODUCTS="partners, internal-apis"
+  export APIM_ALLOWED_PRODUCTS="partners, internal-apis" APIM_ALLOW_ANONYMOUS=true
   service_action create service_apply '{"path":"orders","scope":"main","product_id":"internal-apis","subscription_required":false,"display_name":"Orders API","routes":'"$ROUTES"'}'
   [ "$status" -eq 0 ]
   [ "$(deployment_vars apply .product_id)" = "internal-apis" ]
@@ -484,4 +484,24 @@ openapi_parameters() { # <contract>
   [ "$status" -eq 0 ]
   [ "$(jq -r .api_url "$FIXTURES/service-results.json")" = "https://apim-example.azure-api.net/orders/v1" ]
   [ "$(jq -r .path "$FIXTURES/service-results.json")" = "orders/v1" ]
+}
+
+@test "create: an API without a subscription is refused unless the platform allows it" {
+  export APIM_DEFAULT_PRODUCT="authenticated"
+  service_action create service_apply '{"path":"orders","scope":"main","subscription_required":false,"routes":'"$ROUTES"'}'
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"APIM_ALLOW_ANONYMOUS"* ]]
+  [ ! -f "$FIXTURES/tofu.log" ] || ! grep -q "apply" "$FIXTURES/tofu.log"
+}
+
+@test "create: a path with a dot segment is refused, whatever the prefix" {
+  export APIM_PATH_PREFIX="teams/payments"
+  for path in "teams/payments/../orders" "teams/payments/./orders" "teams/payments/.." "orders/../x"; do
+    service_action create service_apply '{"path":"'"$path"'","scope":"main","routes":'"$ROUTES"'}'
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"invalid path"* ]]
+  done
+  unset APIM_PATH_PREFIX
+  service_action create service_apply '{"path":"sales/v1.2/orders","scope":"main","routes":'"$ROUTES"'}'
+  [ "$status" -eq 0 ]
 }
