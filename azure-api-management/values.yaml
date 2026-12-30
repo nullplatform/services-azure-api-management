@@ -32,5 +32,22 @@ backend_scheme: ""
 backend_validate_certificate: ""
 
 # Whether a service may give a backend URL instead of choosing a scope: true or false.
-# Otherwise from $APIM_ALLOW_BACKEND_URL, then true.
+# Otherwise from $APIM_ALLOW_BACKEND_URL, then false.
 allow_backend_url: ""
+
+# With allow_backend_url: the domains a backend URL may point at, comma-separated; a host
+# passes when it is one of them or under one (example.com allows orders.example.com).
+# None listed, none allowed. Otherwise from $APIM_BACKEND_URL_ALLOWED_HOSTS.
+backend_url_allowed_hosts: ""
+
+# Prefix every API path of this installation must start with, for example teams/payments.
+# Otherwise from $APIM_PATH_PREFIX; empty asks for none.
+path_prefix: ""
+
+# Identifiers of the products a service may add its API to, comma-separated. None listed,
+# none can be chosen. Otherwise from $APIM_ALLOWED_PRODUCTS.
+allowed_products: ""
+
+# Identifier of the product an API goes in when its service chooses none. Otherwise from
+# $APIM_DEFAULT_PRODUCT; empty adds it to none.
+default_product: ""

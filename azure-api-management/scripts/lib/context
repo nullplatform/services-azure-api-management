@@ -38,7 +38,16 @@ BACKEND_SCHEME="${BACKEND_SCHEME:-${APIM_BACKEND_SCHEME:-https}}"
 BACKEND_VALIDATE_CERTIFICATE=$(yaml_value backend_validate_certificate)
 BACKEND_VALIDATE_CERTIFICATE="${BACKEND_VALIDATE_CERTIFICATE:-${APIM_BACKEND_VALIDATE_CERTIFICATE:-true}}"
 ALLOW_BACKEND_URL=$(yaml_value allow_backend_url)
-ALLOW_BACKEND_URL="${ALLOW_BACKEND_URL:-${APIM_ALLOW_BACKEND_URL:-true}}"
+ALLOW_BACKEND_URL="${ALLOW_BACKEND_URL:-${APIM_ALLOW_BACKEND_URL:-false}}"
+BACKEND_URL_ALLOWED_HOSTS=$(yaml_value backend_url_allowed_hosts)
+BACKEND_URL_ALLOWED_HOSTS="${BACKEND_URL_ALLOWED_HOSTS:-${APIM_BACKEND_URL_ALLOWED_HOSTS:-}}"
+PATH_PREFIX=$(yaml_value path_prefix)
+PATH_PREFIX="${PATH_PREFIX:-${APIM_PATH_PREFIX:-}}"
+PATH_PREFIX=$(printf '%s' "$PATH_PREFIX" | sed -E 's#^/+##; s#/+$##')
+ALLOWED_PRODUCTS=$(yaml_value allowed_products)
+ALLOWED_PRODUCTS="${ALLOWED_PRODUCTS:-${APIM_ALLOWED_PRODUCTS:-}}"
+DEFAULT_PRODUCT=$(yaml_value default_product)
+DEFAULT_PRODUCT="${DEFAULT_PRODUCT:-${APIM_DEFAULT_PRODUCT:-}}"
 
 # Azure identity of the worker. The azurerm provider and backend read ARM_*; a nullplatform
 # Azure agent and the AKS workload identity webhook set AZURE_*. Two modes:
@@ -82,6 +91,10 @@ SUBSCRIPTION_ID="${APIM_SUBSCRIPTION_PIN:-${APIM_SUBSCRIPTION_ID:-$WORKER_SUBSCR
 [[ "$BACKEND_SCHEME" =~ ^https?$ ]] || die "APIM_BACKEND_SCHEME must be https or http, got '$BACKEND_SCHEME'"
 [[ "$BACKEND_VALIDATE_CERTIFICATE" =~ ^(true|false)$ ]] || die "APIM_BACKEND_VALIDATE_CERTIFICATE must be true or false, got '$BACKEND_VALIDATE_CERTIFICATE'"
 [[ "$ALLOW_BACKEND_URL" =~ ^(true|false)$ ]] || die "APIM_ALLOW_BACKEND_URL must be true or false, got '$ALLOW_BACKEND_URL'"
+[[ "$BACKEND_URL_ALLOWED_HOSTS" =~ ^[A-Za-z0-9.*,[:space:]-]*$ ]] || die "invalid APIM_BACKEND_URL_ALLOWED_HOSTS '$BACKEND_URL_ALLOWED_HOSTS' (comma-separated domains, for example example.com,apis.example.org)"
+[ -z "$PATH_PREFIX" ] || { [[ "$PATH_PREFIX" =~ ^[A-Za-z0-9]([A-Za-z0-9._/-]*[A-Za-z0-9])?$ ]] && [[ "$PATH_PREFIX" != *//* ]]; } || die "invalid APIM_PATH_PREFIX '$PATH_PREFIX' (for example teams/payments)"
+[[ "$ALLOWED_PRODUCTS" =~ ^[A-Za-z0-9_,[:space:]-]*$ ]] || die "invalid APIM_ALLOWED_PRODUCTS '$ALLOWED_PRODUCTS' (comma-separated product identifiers)"
+[ -z "$DEFAULT_PRODUCT" ] || [[ "$DEFAULT_PRODUCT" =~ ^[A-Za-z0-9]([A-Za-z0-9_-]{0,254}[A-Za-z0-9])?$ ]] || die "invalid APIM_DEFAULT_PRODUCT '$DEFAULT_PRODUCT' (the product's identifier in the instance)"
 
 # --- The service's API ---------------------------------------------------------
 # On the service create, the settings come from the action parameters. Afterwards a
@@ -135,6 +148,7 @@ BACKEND_ID="$APIM_ID/backends/$API_NAME"
 
 export SERVICE_ID SERVICE_SLUG SERVICE_NAME SERVICE_NRN ACTION_ID ACTION_TYPE LINK_ID
 export APIM_NAME RESOURCE_GROUP SUBSCRIPTION_ID GATEWAY_URL BACKEND_SCHEME BACKEND_VALIDATE_CERTIFICATE ALLOW_BACKEND_URL
+export BACKEND_URL_ALLOWED_HOSTS PATH_PREFIX ALLOWED_PRODUCTS DEFAULT_PRODUCT
 export API_NAME APIM_ID API_ID BACKEND_ID
 
 # Validates the API identifier before it reaches tofu.

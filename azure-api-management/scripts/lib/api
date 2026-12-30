@@ -9,6 +9,9 @@
 #   method and the path, so the same route keeps its operation across updates and an
 #   update after a lost state finds it again.
 # - The contract: its format, as the gateway's import names it.
+#
+# And guards what a service may ask for in an instance other teams share: where a backend
+# URL may point, which paths are free, and which products an API may join.
 # shellcheck disable=SC2034  # the variables are read by the scripts that source this file
 
 sha1_hex() {
@@ -23,6 +26,105 @@ normalize_path() {
 validate_path() {
   [[ "$1" =~ ^[A-Za-z0-9]([A-Za-z0-9._/-]*[A-Za-z0-9])?$ ]] && [[ "$1" != *//* ]] && [ "${#1}" -le 400 ] ||
     die "invalid path '$1' (letters, digits, '.', '_', '-' and single '/', for example orders or sales/orders/v1)"
+}
+
+# Fails unless every segment of <prefix> opens <path>, segment by segment and ignoring
+# case as the gateway does: orders opens orders and orders/v1, not orders-v2.
+path_under() {
+  local path prefix
+  path=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')
+  prefix=$(printf '%s' "$2" | tr '[:upper:]' '[:lower:]')
+  [ "$path" = "$prefix" ] || [[ "$path" == "$prefix"/* ]]
+}
+
+# The platform's prefix, when it sets one: every API of this installation lives under it.
+validate_path_prefix() {
+  [ -z "$PATH_PREFIX" ] && return 0
+  path_under "$1" "$PATH_PREFIX" && [ "${#1}" -gt "${#PATH_PREFIX}" ] ||
+    die "the path must start with '$PATH_PREFIX/' in this installation (APIM_PATH_PREFIX); got '$1'"
+}
+
+# Stops unless <path> is clear of the APIs in <apis json> ([{name, path}]) that are not
+# this service's. The gateway refuses a path another API has, but takes one that is the
+# start of another, or continues it, and then sends each request to the longest match:
+# with orders published, orders/v1 would take part of its traffic, and with orders/v1
+# published, orders would take the rest of orders/*. Both are refused here. An API on the
+# root path (empty) matches every request by design and is not counted: it would rule out
+# every other API of the instance.
+assert_path_free() {
+  local path="$1" apis="$2" other name other_path conflicts=()
+  while IFS=$'\t' read -r name other_path; do
+    [ -n "$name" ] && [ -n "$other_path" ] || continue
+    other=$(normalize_path "$other_path")
+    if path_under "$path" "$other" || path_under "$other" "$path"; then
+      conflicts+=("'$other' (API $name)")
+    fi
+  done < <(printf '%s' "$apis" | jq -r --arg own "$API_NAME" '.[] | select((.name | ascii_downcase) != ($own | ascii_downcase)) | "\(.name)\t\(.path)"')
+  [ "${#conflicts[@]}" -eq 0 ] ||
+    die "the path '$path' overlaps the path of another API of $APIM_NAME: $(printf '%s, ' "${conflicts[@]}" | sed 's/, $//'). The gateway would send part of one API's requests to the other; choose a path that neither starts nor continues one in use"
+}
+
+# Whether <host> is <domain> or under it.
+host_under() {
+  [ "$1" = "$2" ] || [[ "$1" == *."$2" ]]
+}
+
+# A backend URL is typed by whoever creates the service, and the gateway reaches networks
+# they do not: it is refused unless the platform allows it (ALLOW_BACKEND_URL) and its host
+# is, or is under, a domain the platform lists (BACKEND_URL_ALLOWED_HOSTS; none listed,
+# none allowed). Whatever is listed, never: credentials in the URL, a query or a fragment,
+# a host that is an IP address in any notation, or localhost. A cluster or private suffix
+# (.svc, .cluster.local, .internal, .local) passes only when a listed domain names it.
+validate_backend_url() {
+  local url="${1%/}" host entry allowed=false entries
+  [ "$ALLOW_BACKEND_URL" = "true" ] ||
+    die "this installation only publishes scopes: a backend URL is not allowed (APIM_ALLOW_BACKEND_URL)"
+  [[ "$url" != *@* ]] || die "invalid backend URL: it must not carry credentials (user@host)"
+  [[ "$url" =~ ^https?://([A-Za-z0-9.-]+)(:[0-9]{1,5})?(/[A-Za-z0-9._~/-]*)?$ ]] ||
+    die "invalid backend URL '$url' (http or https, a host name, an optional port and path; no IPv6 literal, query or fragment). For example https://orders.example.com"
+  host=$(printf '%s' "${BASH_REMATCH[1]}" | tr '[:upper:]' '[:lower:]')
+  host="${host%.}"
+  [[ "$host" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$ ]] ||
+    die "invalid backend URL: '$host' is not a fully qualified host name"
+  # Dotted, decimal, octal or hexadecimal: every notation of an address ends in a label that starts with a digit.
+  [[ "${host##*.}" =~ ^[a-z][a-z0-9-]*$ ]] ||
+    die "invalid backend URL: the host must be a name, not an IP address ('$host')"
+  ! host_under "$host" localhost || die "invalid backend URL: localhost is never a backend"
+
+  IFS=',' read -r -a entries <<<"$BACKEND_URL_ALLOWED_HOSTS"
+  for entry in ${entries[@]+"${entries[@]}"}; do
+    entry=$(printf '%s' "$entry" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]' | sed -E 's/^\*?\.//; s/\.$//')
+    [ -n "$entry" ] || continue
+    if host_under "$host" "$entry"; then
+      allowed=true
+      break
+    fi
+  done
+  [ "$allowed" = "true" ] ||
+    die "the host '$host' of the backend URL is not one this installation publishes (APIM_BACKEND_URL_ALLOWED_HOSTS: ${BACKEND_URL_ALLOWED_HOSTS:-none}). Choose a scope, or ask the platform team to allow the domain"
+}
+
+# Prints the product the API goes in: <product id> when the platform lists it
+# (ALLOWED_PRODUCTS; none listed, none can be chosen), else the platform's default
+# (DEFAULT_PRODUCT), else nothing. Joining a product takes its policies and opens the API
+# to its subscriptions, so the choice is the platform's.
+effective_product() {
+  local product="$1" entry entries
+  if [ -z "$product" ]; then
+    printf '%s' "$DEFAULT_PRODUCT"
+    return 0
+  fi
+  [[ "$product" =~ ^[A-Za-z0-9]([A-Za-z0-9_-]{0,254}[A-Za-z0-9])?$ ]] ||
+    die "invalid product '$product' (the product's identifier in the instance, not its display name)"
+  IFS=',' read -r -a entries <<<"$ALLOWED_PRODUCTS"
+  for entry in ${entries[@]+"${entries[@]}"}; do
+    entry=$(printf '%s' "$entry" | tr -d '[:space:]')
+    if [ -n "$entry" ] && [ "$entry" = "$product" ]; then
+      printf '%s' "$product"
+      return 0
+    fi
+  done
+  die "the product '$product' is not one this installation lets a service join (APIM_ALLOWED_PRODUCTS: ${ALLOWED_PRODUCTS:-none}). Leave the product empty, or ask the platform team to allow it"
 }
 
 # The application id in <nrn>, or nothing.
@@ -42,12 +144,8 @@ resolve_backend() {
   fi
 
   if [ -n "$url" ]; then
-    [ "$ALLOW_BACKEND_URL" = "true" ] ||
-      die "this installation only publishes scopes: a backend URL is not allowed (APIM_ALLOW_BACKEND_URL)"
-    url="${url%/}"
-    [[ "$url" =~ ^https?://[^/[:space:]]+(/[^[:space:]]*)?$ ]] ||
-      die "invalid backend URL '$url' (for example https://orders.example.com)"
-    BACKEND_URL="$url"
+    validate_backend_url "$url"
+    BACKEND_URL="${url%/}"
     SCOPE_ID=""
     return 0
   fi
