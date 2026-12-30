@@ -4,14 +4,27 @@ set -euo pipefail
 
 : "${SERVICE_ID:?SERVICE_ID is required}"
 
-# Links belong to the linking applications, anywhere in the organization. With an
-# API key (the agent) the list needs an NRN, or it is rejected with 403.
-ORGANIZATION_NRN=$(np service read --id "$SERVICE_ID" --format json |
-  jq -r '.entity_nrn // "" | capture("(?<org>organization=[0-9]+)").org // ""')
-: "${ORGANIZATION_NRN:?could not resolve the organization of service $SERVICE_ID}"
+# Links belong to the linking applications. They are listed from the account of the
+# service, taken from its NRN: the agent's API key is granted on its account, and a list
+# from the organization alone is rejected with 403 for it. Every application the agent
+# serves, and so every link it can have made, is under that account.
+SERVICE=$(np service read --id "$SERVICE_ID" --format json 2>&1) || {
+  echo "ERROR: could not read service $SERVICE_ID: $SERVICE" >&2
+  exit 1
+}
+ACCOUNT_NRN=$(printf '%s' "$SERVICE" |
+  jq -r '.entity_nrn // "" | capture("^(?<nrn>organization=[0-9]+:account=[0-9]+)").nrn // ""')
+if [ -z "$ACCOUNT_NRN" ]; then
+  echo "ERROR: could not resolve the account of service $SERVICE_ID from its NRN" >&2
+  exit 1
+fi
 
-LINKS=$(np link list --nrn "$ORGANIZATION_NRN" --show-descendants --service-id "$SERVICE_ID" \
-  --limit 200 --format json | jq -c '.results // []')
+LINKS=$(np link list --nrn "$ACCOUNT_NRN" --show-descendants --service-id "$SERVICE_ID" \
+  --limit 200 --format json 2>&1) || {
+  echo "ERROR: could not list the links of service $SERVICE_ID under $ACCOUNT_NRN: $LINKS" >&2
+  exit 1
+}
+LINKS=$(printf '%s' "$LINKS" | jq -c '.results // []')
 
 ACTIVE_LINKS=$(echo "$LINKS" | jq -c '[
   .[] | select(.status as $s | ["archived", "archiving", "failed", "cancelled"] | index($s) | not)

@@ -517,3 +517,12 @@ openapi_parameters() { # <contract>
   [[ "$output" == *"the path is required"* ]]
 }
 
+@test "delete: says why when the links cannot be listed, and deletes nothing" {
+  service_fixture "$CREATED"
+  rm -f "$FIXTURES/links.json"
+  service_action delete service_delete
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"could not list the links of service"* ]]
+  no_tofu_run
+}
+

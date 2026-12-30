@@ -30,7 +30,13 @@ while [ $# -gt 0 ]; do
 done
 answer() { [ -f "$FIXTURES/$1" ] && cat "$FIXTURES/$1" || { echo "not found: $1" >&2; exit 1; }; }
 case "$args" in
-  "link list"*) answer links.json ;;
+  "link list"*)
+    # As the platform does for an agent's API key: a list from the organization alone is forbidden.
+    if [[ " $args " != *" --nrn organization="*":account="* ]]; then
+      echo '{"error": "request failed with status 403: Insufficient permissions to access the requested resource"}'
+      exit 1
+    fi
+    answer links.json ;;
   "link patch"*) printf '%s' "$body" >"$FIXTURES/patch.json" ;;
   "service action update"*) printf '%s' "$results" >"$FIXTURES/service-results.json" ;;
   "service patch"*) printf '%s' "$body" >"$FIXTURES/service-patch.json" ;;
