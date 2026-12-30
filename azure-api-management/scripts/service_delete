@@ -1,7 +1,7 @@
 #!/bin/bash
 # shellcheck source-path=SCRIPTDIR
-# delete: refuses while applications are linked, then deletes the API (with its
-# operations, its policy and its place in the product) and its backend.
+# delete: refuses while applications are linked, then deletes the API (with its place in
+# the product).
 set -euo pipefail
 # shellcheck source=lib/context
 source "$SERVICE_PATH/scripts/lib/context"
@@ -13,10 +13,9 @@ validate_name
 "$SERVICE_PATH/scripts/assert_no_links"
 
 # Destroying takes no setting of the API: the values below only satisfy the module. With
-# the state at hand everything in it is destroyed. After a lost state, or a create that
-# failed before storing anything, the imports find the API and the backend by their
-# derived identifier (a no-op when there is none), and deleting the API takes its
-# operations, its policy and its product link with it.
+# the state at hand the API is destroyed. After a lost state, or a create that failed
+# before storing anything, the import finds the API by its derived identifier (a no-op
+# when there is none). No link is left by now, so the API holds no operation.
 VARS=$(jq -n \
   --arg subscription_id "$SUBSCRIPTION_ID" \
   --arg resource_group_name "$RESOURCE_GROUP" \
@@ -25,10 +24,8 @@ VARS=$(jq -n \
   --arg service_id "$SERVICE_ID" \
   '{subscription_id: $subscription_id, resource_group_name: $resource_group_name,
     api_management_name: $api_management_name, api_name: $api_name, service_id: $service_id,
-    display_name: $api_name, path: $api_name, backend_url: "https://deleted.invalid",
-    definition_type: "routes", operations: [{id: "get-root", method: "GET", path: "/"}]}')
+    display_name: $api_name, path: $api_name}')
 
 run_tofu deployment "$SERVICE_ID/api" destroy "$VARS" \
-  "azurerm_api_management_backend.this=$BACKEND_ID" \
   "azurerm_api_management_api.this=$API_ID;rev=1"
-echo "Deleted API $API_NAME and its backend from $APIM_NAME"
+echo "Deleted API $API_NAME from $APIM_NAME"

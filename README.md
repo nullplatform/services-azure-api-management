@@ -1,72 +1,93 @@
 # services-azure-api-management
 
-Nullplatform **dependency service** that publishes an API in an **existing Azure API Management instance**,
-forwarding to a **nullplatform scope**. One service is one API: its backend (the domain of the scope), its
-public path, its operations (a list of routes, or an OpenAPI contract imported whole), and optionally its place
-in a product of the instance. Nothing is typed twice: the domain is read from the scope.
+Nullplatform **dependency service** that publishes the paths of your applications in an **existing Azure API
+Management instance**, each forwarding to a **nullplatform scope**. It follows the model of the
+[endpoint exposer](https://github.com/nullplatform/services-endpoint-exposer): a **service** is the place where
+paths are exposed, and each **link** exposes the paths of the application that links.
 
-The service manages its own API and backend, nothing else. The instance, its products, its subscriptions and
-their keys, and the policies of the instance and of its products belong to whoever runs the instance.
+- A **service** is one API of the instance: its public path, whether it takes a subscription, and optionally its
+  place in a product. It is created empty.
+- A **link** adds the routes of one application to that API. Each route is a path, its methods and the scope
+  that receives its traffic, so one application can send `/v1` to one scope and `/v2` to another. Nothing is
+  typed twice: the domain is read from the scope.
+
+The service manages its own API and what its links add to it, nothing else. The instance, its products, its
+subscriptions and their keys, and the policies of the instance and of its products belong to whoever runs the
+instance.
 
 ## What it does
 
 | Capability | Notes |
 | :---- | :---- |
-| Backend | One per service, pointing at `https://<domain of the scope>`. The scope is one of the service's application, chosen in the form; its domain is read from nullplatform on every create and update. A backend URL can be given instead of a scope only where the platform allows it, and only for the domains it lists ([Security](#security)) |
-| API | One per service, on the public path given (`<gateway URL>/<path>`), HTTPS only. The gateway removes the path before forwarding and sends the backend's host name as `Host`, which is what routes the request inside the cluster: the service sets no header |
-| Operations | `routes`: one operation per method of each route (`/orders/{id}`, `/files/*`). `openapi`: the contract (OpenAPI 3 as JSON or YAML, Swagger 2 as JSON) is imported whole, and each update **replaces every operation** with the contract's. The choice is fixed at creation |
-| Policy | One API-level policy that sends every operation to the service's backend (`set-backend-service`), around `<base />`, so the policies of the instance and of the product still apply |
+| API | One per service, on the public path given (`<gateway URL>/<path>`), HTTPS only, with no operation of its own: a request no link exposes is answered 404 by the gateway |
 | Product | Optional: the API is added to an existing product, by its identifier, and takes its policies and subscriptions. Only products the platform lists can be chosen; the platform can also set a default product for the APIs that choose none |
 | Subscription | `subscription_required` (default `true`; `false` only when the platform sets `APIM_ALLOW_ANONYMOUS`). The service creates no subscription and hands out no key |
-| Names | API and backend are both named `<service slug>-<first 8 characters of the service id>`: identifiers are unique in the instance, which several teams may share |
-| Delete | Refused while applications are still linked; then deletes the API (with its operations, its policy and its place in the product) and the backend |
-| State | OpenTofu, in an Azure Storage container when configured (key `azure-api-management/<service id>/api.tfstate`), on the worker's disk otherwise. Update and delete re-import their resources when the local state was lost |
+| Operations | Owned by the links: one operation per method of each route (`/orders/:id` becomes `/orders/{id}`; `/files/*`), named `<first 8 characters of the link id>-<method>-<path>-<hash>` |
+| Backends | Owned by the links: one per scope the routes of a link forward to, pointing at `https://<domain of the scope>`, named `<API>-<link>-<scope id>`. The domain is read from nullplatform on every link and link update |
+| Policy | One per operation: it sends the operation to the backend of its route's scope (`set-backend-service`), around `<base />`, so the policies of the instance, of the product and of the API still apply. The gateway removes the API's path before forwarding and sends the backend's host name as `Host`, which is what routes the request inside the cluster |
+| Names | The API is named `<service slug>-<first 8 characters of the service id>`: identifiers are unique in the instance, which several teams may share |
+| Delete | A service is refused while applications are still linked; then its API is deleted. An unlink deletes only the operations and backends of that link: the other links keep answering |
+| State | OpenTofu, in an Azure Storage container when configured (keys `azure-api-management/<service id>/api.tfstate` and `.../<service id>/links/<link id>.tfstate`), on the worker's disk otherwise. Update, link update, unlink and delete re-import their resources when the local state was lost |
 
 The form of the service:
 
 | Field | Editable | Notes |
 | :---- | :---- | :---- |
 | Path | create, update | Required. It must not be, start, nor continue the path of another API of the instance, and must be under the platform's prefix when it sets one |
-| Scope | create, update | The scope the API forwards to. Leave empty only to give a backend URL |
-| Backend URL | create, update | Instead of a scope. Refused unless the platform allows it and lists the domain |
-| Definition | create | `routes` (default) or `openapi` |
-| Routes | create, update | With `routes`: path (URL template relative to the API's path) and methods |
-| OpenAPI contract | create, update | With `openapi`: the contract as text |
 | Product | create, update | Identifier of an existing product, not its display name. Refused unless the platform lists it |
 | Subscription required | create, update | Default `true` |
 | Display name | create, update | Empty uses the service name |
 
-After each create or update the service shows the API URL, the URL it forwards to, the identifiers of the API
-and the backend, the scope id, the product in use and the instance.
+After each create or update the service shows the API URL, the identifier of the API, the product in use and
+the instance.
 
 ### Not supported yet
 
-- a different destination per operation: every operation of an API goes to the same backend;
-- policies of your own, on the API or on an operation (the API-level policy is the service's);
+- an OpenAPI contract: the operations come from the routes of the links;
+- a backend that is not a scope of the linking application;
+- authorization by groups or tokens on a route: access is the subscription and the product of the API, and
+  whatever the policies of the instance add;
+- policies of your own, on the API or on an operation (the operation-level policy is the link's);
 - creating products or subscriptions, or handing a subscription key to an application;
 - a client certificate, or any credential, from the gateway to the backend;
 - revisions and versions (version sets): the API is always revision 1, unversioned;
-- creating or changing the API Management instance;
+- creating or changing the API Management instance, or its custom domains;
+- an API on the root path of the gateway: a service needs a path;
 - HTTP (non-TLS) on the gateway side, WebSocket, GraphQL and SOAP APIs;
-- following the scope: when a scope gets another domain, update the service to point the backend at it;
-- Azure clouds other than the public one: the check of the paths calls `management.azure.com`.
-
-Two limits worth knowing: a contract travels inside the action, so it must stay well under 100 KB; and a link
-receives the URL the API had when it was linked or last updated, so update the links after changing the path.
+- following the scope: when a scope gets another domain, update the link to point its backend at it;
+- Azure clouds other than the public one: the checks call `management.azure.com`.
 
 ## Links
 
-**Connect** (`unique`: one per application) hands the API to an application that calls it. It changes nothing
-in Azure: no role, no subscription. An application calling an API with subscription required brings its own
-subscription key (a parameter of the application).
+**Connect** exposes paths of the linking application on the service's API. nullplatform allows one link per
+application and dimensions, so a link carries a **list of routes**:
 
-The application receives these variables. nullplatform names each one `<service slug>_<attribute>` in upper
-case, so a service `orders` delivers `ORDERS_APIM_API_URL`:
+| Field | Notes |
+| :---- | :---- |
+| Path | After the API's own path, starting with `/`. Exact (`/orders`), with parameters (`/orders/:id` or `/orders/{id}`) or with a final wildcard (`/files/*`). No `.` or `..` segment |
+| Verbs | `ALL` (default: GET, POST, PUT, PATCH, DELETE, HEAD and OPTIONS) or the ones chosen |
+| Scope | Slug of a scope of the linking application. Empty takes the application's scope in the link's dimensions: its only active one, or its only one when none is active; anything else asks for the scope |
+
+A route that could answer the requests of a route another link exposes on the same API is refused: same
+method, and paths that meet (`/orders/:id` meets `/orders/{order}` and `/orders/pending`; `/files/*` meets
+everything under `/files`). Updating a link replaces its operations in
+place: removing a route takes down only that path.
+
+The link changes nothing else in Azure: no role, no subscription. Whoever calls an API with subscription
+required brings a subscription key of the instance.
+
+After each link or link update the link shows the URL of every path it exposes, and the application receives
+one variable, named `<service slug>_<attribute>` in upper case (a service `apis` delivers `APIS_APIM_API_URL`):
 
 | Variable | Value |
 | :---- | :---- |
-| `<SLUG>_APIM_API_URL` | `<gateway URL>/<path>` |
-| `<SLUG>_APIM_API_PATH` | The public path of the API |
+| `<SLUG>_APIM_API_URL` | `<gateway URL>/<path of the API>` |
+
+### Coming from 1.x
+
+In 1.x a service was one API with one scope, and the link only handed its URL to an application. The two do
+not convert in place: create a 2.x service, link the application with its routes, and delete the 1.x service
+with the 1.x revision of the package it was created with.
 
 ## Layout
 
@@ -74,8 +95,9 @@ case, so a service `orders` delivers `ORDERS_APIM_API_URL`:
 azure-api-management/
   entrypoint/   entrypoint (agent calls it), service and link (route an action to its workflow)
   workflows/    one YAML per action: create, update, delete, read, link, link-update, unlink
-  scripts/      one script per action; lib/context (configuration, the service's API), lib/api (backend, operations, contract, guards), lib/arm (lists the instance's APIs), lib/link and lib/tofu
-  deployment/   OpenTofu: the backend, the API, its operations, its policy and its product link
+  scripts/      one script per action; lib/context (configuration, the service's API), lib/api (the guards of a service), lib/routes (the routes of a link: scopes, backends, operations), lib/arm (lists the instance's APIs and an API's operations), lib/link and lib/tofu
+  deployment/   OpenTofu of a service: the API and its product link
+  link/         OpenTofu of a link: its operations, their policies and its backends
   specs/        service-spec.json.tpl, links/connect.json.tpl and requirements/azure (the worker's Azure roles)
   publish/      publishes the service as the package np-azure-api-management (release workflow only)
   tests/        bats tests of the scripts, with np and tofu stubbed
@@ -98,8 +120,6 @@ never a field of the form: a developer cannot point a service at another instanc
 | `APIM_GATEWAY_URL` | no | Public base URL of the gateway, when clients reach it through a custom domain or another entry point; defaults to the instance's own gateway URL |
 | `APIM_BACKEND_SCHEME` | no | Scheme towards the domain of a scope: `https` (default) or `http` |
 | `APIM_BACKEND_VALIDATE_CERTIFICATE` | no | Whether the gateway validates the backend's certificate chain and name; default `true`. With a private certificate authority, add it to the instance instead of turning this off |
-| `APIM_ALLOW_BACKEND_URL` | no | Whether a service may give a backend URL instead of a scope; default `false`: the gateway only forwards to the domains of nullplatform scopes |
-| `APIM_BACKEND_URL_ALLOWED_HOSTS` | with `APIM_ALLOW_BACKEND_URL=true` | The domains a backend URL may point at, comma-separated. A host passes when it is one of them or under one (`example.com` allows `orders.example.com`; `*.example.com` reads the same). Empty by default: none listed, none allowed |
 | `APIM_PATH_PREFIX` | no | A prefix every API path of this installation must start with, for example `teams/payments`. Empty by default |
 | `APIM_ALLOWED_PRODUCTS` | no | Identifiers of the products a service may add its API to, comma-separated, exact match. Empty by default: the product field cannot be used |
 | `APIM_DEFAULT_PRODUCT` | no | Identifier of the product an API goes in when its service chooses none, so every API starts with that product's policies. Empty by default. It need not be in `APIM_ALLOWED_PRODUCTS` |
@@ -122,15 +142,17 @@ developer does not. Whoever can create this service must not be able to expose, 
 theirs. The instance, and everything below, is set by the platform on the worker; none of it is a field of the
 form.
 
-- **Where an API forwards to.** By default only to a scope of the service's own application: the worker reads
-  the scope's domain from nullplatform, nobody types it. A backend URL is refused unless
-  `APIM_ALLOW_BACKEND_URL=true` **and** its host is, or is under, a domain of `APIM_BACKEND_URL_ALLOWED_HOSTS`
-  (compared label by label: `example.com` does not allow `notexample.com` nor `example.com.other.test`).
-  Whatever is listed, a backend URL is never accepted with credentials (`user@host`), a query or a fragment,
-  a host that is an IP address (IPv4 in any notation, IPv6), `localhost`, or a name without a dot. Cluster and
-  private suffixes (`.svc`, `.cluster.local`, `.internal`, `.local`) pass only when a listed domain names them
-  (`apis.corp.internal` allows `orders.apis.corp.internal`, not `vault.corp.internal`). The name is not
-  resolved: a listed domain whose records point at a private address is the platform's to avoid.
+- **Where a route forwards to.** Only to a scope of the application that links: the worker looks the scope up
+  by slug among that application's scopes and reads its domain from nullplatform. Nobody types a URL, and a
+  link cannot name a scope of another application.
+- **Which paths a link takes.** Before every link and link update the worker lists the operations of the API
+  and refuses a route that could answer a request an operation of another link answers: same method, and paths
+  that meet, where a parameter meets any segment and a final `*` any remainder. With `/orders/{id}` exposed by
+  one link, `/orders/pending` of another is refused: the gateway prefers the most specific path, and the second
+  application would take part of the first one's requests. If the list cannot be read, nothing is applied.
+- **What a link touches.** Only the operations and backends that carry its own id in their name. On an unlink
+  they are read from Azure by that id, not from the link's attributes, which whoever owns the link can write
+  through the API; if Azure cannot be read, nothing is removed and the unlink fails.
 - **Which path an API takes.** The gateway refuses a path another API has, but accepts one that starts or
   continues it, and then sends each request to the longest match: with `orders` published, a new `orders/v1`
   would take part of its traffic. Before every create and update the worker lists the APIs of the instance and
@@ -144,23 +166,23 @@ form.
   `subscription_required` false the API answers anyone who reaches the gateway. A service can only turn it off
   when the platform sets `APIM_ALLOW_ANONYMOUS`. Authentication that must hold for every API belongs in the
   instance's global policy, which the service cannot change.
-- **Dot segments.** A path with a `.` or `..` segment is refused, in the service's path and in
-  `APIM_PATH_PREFIX`: something in front of the gateway could resolve it, and the guards above would have
+- **Dot segments.** A path with a `.` or `..` segment is refused, in the service's path, in the paths of a
+  link's routes and in `APIM_PATH_PREFIX`: something in front of the gateway could resolve it, and the guards above would have
   compared a path requests do not arrive on.
 - **Deleting while linked.** A delete is refused while an application is linked. The worker lists the links
   from the organization; when its API key is granted on one account only, it can list them from that account
-  alone, and a link made from another account does not stop the delete. A link grants nothing in Azure: the
-  application is left with a URL that no longer answers.
-- **Which API a service touches.** Only the API and the backend named after its own service id, whatever the
-  action or the stored attributes say.
+  alone, and a link made from another account does not stop the delete. The paths of that link stop
+  answering with the API.
+- **Which API a service touches.** Only the API named after its own service id, whatever the action or the
+  stored attributes say.
 
-Tightening any of these later is enforced on the next update: a service whose stored backend URL or product is
-no longer allowed is refused until it is changed. What exists in the gateway stays as it was meanwhile.
+Tightening any of these later is enforced on the next update: a service whose stored product is no longer
+allowed is refused until it is changed. What exists in the gateway stays as it was meanwhile.
 
 What these checks do not cover: an API on the root path (empty) of the instance matches every request by
 design and is not counted as an overlap; an API someone publishes later, outside this service, over a path in
-use; two services created at the same instant with overlapping paths (the check and the apply are not one
-step); and the paths of other instances behind the same public entry point.
+use; two services created at the same instant with overlapping paths, or two links with the same route (the
+check and the apply are not one step); and the paths of other instances behind the same public entry point.
 
 ## Install in your organization
 
@@ -264,7 +286,8 @@ The [requirements module](./azure-api-management/specs/requirements/azure) grant
 
 The role cannot change the instance, its products, its subscriptions or their keys, its named values, its
 certificates or its global policy. It does reach every API and backend of the instance, not only the ones this
-service created: the service only ever touches the API and the backend named after its own service id. The
+service created: the service only ever touches the API named after its own service id, and the operations
+and backends that carry the id of one of its links. The
 built-in `API Management Service Contributor` would also work and is far wider (it manages the whole
 instance); prefer the custom role. Nothing at subscription level: the provider does not register resource
 providers.
@@ -273,7 +296,7 @@ providers.
 
 ```bash
 bats azure-api-management/tests                           # scripts, np and tofu stubbed
-for m in deployment specs/requirements/azure; do (cd azure-api-management/$m && tofu init -backend=false && tofu test); done
+for m in deployment link specs/requirements/azure; do (cd azure-api-management/$m && tofu init -backend=false && tofu test); done
 ```
 
 ## Run locally as a package

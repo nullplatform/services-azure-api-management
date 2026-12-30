@@ -1,5 +1,6 @@
 #!/bin/bash
 # Sourced by every action script: action ids, static configuration, and the service's API.
+# A service is one API of the instance; each link adds the operations of one application to it.
 # shellcheck disable=SC2034  # the variables are read by the scripts that source this file
 
 die() {
@@ -37,10 +38,6 @@ BACKEND_SCHEME=$(yaml_value backend_scheme)
 BACKEND_SCHEME="${BACKEND_SCHEME:-${APIM_BACKEND_SCHEME:-https}}"
 BACKEND_VALIDATE_CERTIFICATE=$(yaml_value backend_validate_certificate)
 BACKEND_VALIDATE_CERTIFICATE="${BACKEND_VALIDATE_CERTIFICATE:-${APIM_BACKEND_VALIDATE_CERTIFICATE:-true}}"
-ALLOW_BACKEND_URL=$(yaml_value allow_backend_url)
-ALLOW_BACKEND_URL="${ALLOW_BACKEND_URL:-${APIM_ALLOW_BACKEND_URL:-false}}"
-BACKEND_URL_ALLOWED_HOSTS=$(yaml_value backend_url_allowed_hosts)
-BACKEND_URL_ALLOWED_HOSTS="${BACKEND_URL_ALLOWED_HOSTS:-${APIM_BACKEND_URL_ALLOWED_HOSTS:-}}"
 PATH_PREFIX=$(yaml_value path_prefix)
 PATH_PREFIX="${PATH_PREFIX:-${APIM_PATH_PREFIX:-}}"
 PATH_PREFIX=$(printf '%s' "$PATH_PREFIX" | sed -E 's#^/+##; s#/+$##')
@@ -92,8 +89,6 @@ SUBSCRIPTION_ID="${APIM_SUBSCRIPTION_PIN:-${APIM_SUBSCRIPTION_ID:-$WORKER_SUBSCR
 [ -z "$GATEWAY_URL" ] || [[ "$GATEWAY_URL" =~ ^https?://[^/[:space:]]+(/[^[:space:]]*)?$ ]] || die "invalid gateway URL '$GATEWAY_URL' (APIM_GATEWAY_URL)"
 [[ "$BACKEND_SCHEME" =~ ^https?$ ]] || die "APIM_BACKEND_SCHEME must be https or http, got '$BACKEND_SCHEME'"
 [[ "$BACKEND_VALIDATE_CERTIFICATE" =~ ^(true|false)$ ]] || die "APIM_BACKEND_VALIDATE_CERTIFICATE must be true or false, got '$BACKEND_VALIDATE_CERTIFICATE'"
-[[ "$ALLOW_BACKEND_URL" =~ ^(true|false)$ ]] || die "APIM_ALLOW_BACKEND_URL must be true or false, got '$ALLOW_BACKEND_URL'"
-[[ "$BACKEND_URL_ALLOWED_HOSTS" =~ ^[A-Za-z0-9.*,[:space:]-]*$ ]] || die "invalid APIM_BACKEND_URL_ALLOWED_HOSTS '$BACKEND_URL_ALLOWED_HOSTS' (comma-separated domains, for example example.com,apis.example.org)"
 [ -z "$PATH_PREFIX" ] || { [[ "$PATH_PREFIX" =~ ^[A-Za-z0-9]([A-Za-z0-9._/-]*[A-Za-z0-9])?$ ]] && [[ "$PATH_PREFIX" != *//* ]]; } || die "invalid APIM_PATH_PREFIX '$PATH_PREFIX' (for example teams/payments)"
 [[ "/$PATH_PREFIX/" != */./* ]] && [[ "/$PATH_PREFIX/" != */../* ]] || die "invalid APIM_PATH_PREFIX '$PATH_PREFIX': a segment cannot be '.' or '..'"
 [[ "$ALLOW_ANONYMOUS" =~ ^(true|false)$ ]] || die "APIM_ALLOW_ANONYMOUS must be true or false, got '$ALLOW_ANONYMOUS'"
@@ -138,7 +133,7 @@ action_param_text() {
     [.parameters[$k], .parameters.attributes[$k]] | map(select(. != null)) | if length > 0 then .[0] | tostring else "" end'
 }
 
-# <slug>-<first 8 alphanumerics of the service id>: API and backend identifiers are unique
+# <slug>-<first 8 alphanumerics of the service id>: API identifiers are unique
 # in the instance, which several accounts may share, so the service id keeps them apart.
 # Always derived from the service, never read from its attributes, so every action reaches
 # the API its own create made and no other.
@@ -148,12 +143,11 @@ API_NAME="${slug_part:+$slug_part-}$id_part"
 
 APIM_ID="/subscriptions/$SUBSCRIPTION_ID/resourceGroups/$RESOURCE_GROUP/providers/Microsoft.ApiManagement/service/$APIM_NAME"
 API_ID="$APIM_ID/apis/$API_NAME"
-BACKEND_ID="$APIM_ID/backends/$API_NAME"
 
 export SERVICE_ID SERVICE_SLUG SERVICE_NAME SERVICE_NRN ACTION_ID ACTION_TYPE LINK_ID
-export APIM_NAME RESOURCE_GROUP SUBSCRIPTION_ID GATEWAY_URL BACKEND_SCHEME BACKEND_VALIDATE_CERTIFICATE ALLOW_BACKEND_URL
-export BACKEND_URL_ALLOWED_HOSTS PATH_PREFIX ALLOWED_PRODUCTS DEFAULT_PRODUCT ALLOW_ANONYMOUS
-export API_NAME APIM_ID API_ID BACKEND_ID
+export APIM_NAME RESOURCE_GROUP SUBSCRIPTION_ID GATEWAY_URL BACKEND_SCHEME BACKEND_VALIDATE_CERTIFICATE
+export PATH_PREFIX ALLOWED_PRODUCTS DEFAULT_PRODUCT ALLOW_ANONYMOUS
+export API_NAME APIM_ID API_ID
 
 # Validates the API identifier before it reaches tofu.
 validate_name() {

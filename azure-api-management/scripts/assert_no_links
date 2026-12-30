@@ -1,5 +1,6 @@
 #!/bin/bash
-# Stops a delete while applications are still linked: the URL they received would point to nothing.
+# Stops a delete while applications are still linked: deleting the API would take the
+# paths they expose on it.
 set -euo pipefail
 
 : "${SERVICE_ID:?SERVICE_ID is required}"
