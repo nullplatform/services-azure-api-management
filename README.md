@@ -68,8 +68,9 @@ application and dimensions, so a link carries a **list of routes**:
 | Verbs | `ALL` (default: GET, POST, PUT, PATCH, DELETE, HEAD and OPTIONS) or the ones chosen |
 | Scope | Slug of a scope of the linking application. Empty takes the application's scope in the link's dimensions: its only active one, or its only one when none is active; anything else asks for the scope |
 
-A method and path that another link already exposes on the same API is refused, whatever its parameters are
-called (`/orders/:id` and `/orders/{order}` are the same path). Updating a link replaces its operations in
+A route that could answer the requests of a route another link exposes on the same API is refused: same
+method, and paths that meet (`/orders/:id` meets `/orders/{order}` and `/orders/pending`; `/files/*` meets
+everything under `/files`). Updating a link replaces its operations in
 place: removing a route takes down only that path.
 
 The link changes nothing else in Azure: no role, no subscription. Whoever calls an API with subscription
@@ -144,10 +145,14 @@ form.
 - **Where a route forwards to.** Only to a scope of the application that links: the worker looks the scope up
   by slug among that application's scopes and reads its domain from nullplatform. Nobody types a URL, and a
   link cannot name a scope of another application.
-- **Which paths a link takes.** Inside an API the gateway takes one operation per method and path. Before every
-  link and link update the worker lists the operations of the API and refuses a method and path that an
-  operation of another link already answers. If the list cannot be read, nothing is applied. A link only ever
-  writes operations and backends that carry its own id.
+- **Which paths a link takes.** Before every link and link update the worker lists the operations of the API
+  and refuses a route that could answer a request an operation of another link answers: same method, and paths
+  that meet, where a parameter meets any segment and a final `*` any remainder. With `/orders/{id}` exposed by
+  one link, `/orders/pending` of another is refused: the gateway prefers the most specific path, and the second
+  application would take part of the first one's requests. If the list cannot be read, nothing is applied.
+- **What a link touches.** Only the operations and backends that carry its own id in their name. On an unlink
+  they are read from Azure by that id, not from the link's attributes, which whoever owns the link can write
+  through the API; if Azure cannot be read, nothing is removed and the unlink fails.
 - **Which path an API takes.** The gateway refuses a path another API has, but accepts one that starts or
   continues it, and then sends each request to the longest match: with `orders` published, a new `orders/v1`
   would take part of its traffic. Before every create and update the worker lists the APIs of the instance and

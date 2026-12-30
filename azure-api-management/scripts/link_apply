@@ -28,7 +28,8 @@ read_link
 ROUTES_INPUT=$(echo "$CONTEXT" | jq -c --argjson link "$LINK" '
   [.parameters.routes, .parameters.attributes.routes, $link.attributes.routes] | map(select(. != null)) | if length > 0 then .[0] else [] end')
 
-build_link "$ROUTES_INPUT" "$LINK_ID" "$LINK_APPLICATION" "$LINK_DIMENSIONS"
+set_link_part
+build_link "$ROUTES_INPUT" "$LINK_APPLICATION" "$LINK_DIMENSIONS"
 
 # Last, so that nothing is asked of Azure for a request refused anyway.
 EXISTING=$(list_operations) || die "could not check the routes against the operations of API $API_NAME; nothing was changed"
@@ -38,12 +39,14 @@ echo "service=$SERVICE_ID link=$LINK_ID action=$ACTION_TYPE api=$API_NAME applic
 
 VARS=$(link_vars "$BACKENDS" "$OPERATIONS")
 
-# Re-imported if the state was lost: what this link asks for now and what it stored before.
+# Re-imported if the state was lost: what this link asks for now and, of what it stored
+# before, only the identifiers that carry its own id.
 IMPORTS=()
 if [ "$ACTION_TYPE" != "create" ]; then
   while IFS= read -r import; do
     [ -n "$import" ] && IMPORTS+=("$import")
-  done < <(link_imports "$(jq -c --argjson link "$LINK" -n '$link.attributes.managed // {}')" "$BACKENDS" "$OPERATIONS")
+  done < <(link_imports "$(own_identifiers "$(jq -nc --argjson link "$LINK" '$link.attributes.managed.operations // []')" \
+    "$(jq -nc --argjson link "$LINK" '$link.attributes.managed.backends // []')")" "$BACKENDS" "$OPERATIONS")
 fi
 
 run_tofu link "$SERVICE_ID/links/$LINK_ID" apply "$VARS" ${IMPORTS[@]+"${IMPORTS[@]}"}

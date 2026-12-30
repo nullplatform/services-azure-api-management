@@ -94,14 +94,14 @@ default_scope() {
 
 # Sets ROUTES (the normalized routes, each with its scope and scope_id), BACKENDS
 # ({identifier: url}) and OPERATIONS ([{id, method, path, backend}]) from <routes json>,
-# for the link <link id> of application <application id> in <dimensions json>.
+# for the link (LINK_PART) of application <application id> in <dimensions json>.
 build_link() {
-  local routes="$1" link_id="$2" app="$3" dimensions="$4"
+  local routes="$1" app="$2" dimensions="$3"
   local normalized scopes link_part fallback="" slug matches count domain scope_id resolved='[]' route
   normalized=$(normalize_routes "$routes")
   scopes=$(application_scopes "$app")
-  link_part=$(printf '%s' "$link_id" | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9' | cut -c1-8)
-  [ -n "$link_part" ] || die "invalid link id '$link_id'"
+  # shellcheck disable=SC2153  # set by set_link_part (lib/link)
+  link_part="$LINK_PART"
 
   while IFS= read -r route; do
     [ -n "$route" ] || continue
@@ -136,22 +136,32 @@ build_link() {
     OPERATIONS=$(jq -c --arg id "$id" --arg method "$method" --arg path "$template" --arg backend "$backend" \
       '. + [{id: $id, method: $method, path: $path, backend: $backend}]' <<<"$OPERATIONS")
   done < <(printf '%s' "$resolved" | jq -r '.[] | .template as $t | .backend as $b | .methods[] | "\(.)\t\($t)\t\($b)"')
-  LINK_PART="$link_part"
 }
 
-# Stops when an operation of <operations json> answers the same method and path as an
-# operation of the API another link owns (<existing json>, [{name, method, template}]):
-# the gateway takes one operation per method and path, and the second link would fail
-# half applied. Two paths that differ only in the names of their parameters are the same.
+# Stops when an operation of <operations json> could answer a request that an operation of
+# another link answers (<existing json>, [{name, method, template}]): same method, and
+# paths that meet. A parameter meets any segment and a final * any remainder, so with
+# /orders/{id} exposed by one link, /orders/pending of another would take part of its
+# requests: the gateway prefers the most specific path. Inside one link that is the
+# application's own choice; across links it is refused.
 assert_operations_free() {
   local operations="$1" existing="$2" link_part="$3" conflicts
   conflicts=$(jq -r --argjson existing "$existing" --arg own "$link_part-" '
-    def key: gsub("\\{[^}]*\\}"; "{}") | ascii_downcase;
+    def segments: ascii_downcase | sub("/+$"; "") | ltrimstr("/") | if . == "" then [] else split("/") end;
+    def parameter: test("^\\{.*\\}$");
+    def meet($a; $b):
+      def go($i):
+        if $a[$i] == "*" or $b[$i] == "*" then true
+        elif $i >= ($a | length) or $i >= ($b | length) then ($a | length) == ($b | length)
+        elif ($a[$i] | parameter) or ($b[$i] | parameter) or $a[$i] == $b[$i] then go($i + 1)
+        else false end;
+      go(0);
     [.[] | . as $o | $existing[]
       | select((.name | startswith($own)) | not)
-      | select(.method == ($o.method | ascii_upcase) and (.template | key) == ($o.path | key))
-      | "\($o.method) \($o.path) (operation \(.name))"] | unique | join(", ")' <<<"$operations") ||
+      | select(.method == ($o.method | ascii_upcase))
+      | select(meet($o.path | segments; .template | segments))
+      | "\($o.method) \($o.path) meets \(.template) (operation \(.name))"] | unique | join(", ")' <<<"$operations") ||
     die "could not compare the routes with the operations of API $API_NAME"
   [ -z "$conflicts" ] ||
-    die "another link already exposes on this API: $conflicts. Choose another path, or remove it from the other link first"
+    die "another link already exposes on this API: $conflicts. Choose a path that cannot answer the same requests, or remove it from the other link first"
 }

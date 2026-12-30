@@ -1,5 +1,5 @@
 #!/bin/bash
-# Sourced by service_apply and link_apply, after lib/context: reads from Azure Resource Manager what the
+# Sourced by service_apply, link_apply and link_delete, after lib/context: reads from Azure Resource Manager what the
 # OpenTofu module cannot list, with the identity the worker runs as. The image ships no
 # azure-cli: a token and curl. Nothing here writes to Azure.
 
@@ -78,4 +78,11 @@ list_operations() {
   local all
   all=$(arm_list "apis/$API_NAME/operations" "operations of API $API_NAME") || return 1
   jq -c '[.[] | {name: (.name // ""), method: (.properties.method // "" | ascii_upcase), template: (.properties.urlTemplate // "")}]' <<<"$all"
+}
+
+# Prints the name of every backend of the instance as a JSON array.
+list_backends() {
+  local all
+  all=$(arm_list backends backends) || return 1
+  jq -c '[.[] | .name // "" | select(. != "")]' <<<"$all"
 }

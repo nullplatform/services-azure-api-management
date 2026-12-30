@@ -33,6 +33,24 @@ read_link() {
   export LINK LINK_APPLICATION LINK_DIMENSIONS
 }
 
+# Sets LINK_PART, the first 8 alphanumerics of the link id: every operation and backend of a
+# link carries it, which is what tells them apart from the ones of the other links.
+set_link_part() {
+  LINK_PART=$(printf '%s' "$LINK_ID" | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9' | cut -c1-8)
+  [ "${#LINK_PART}" -eq 8 ] || die "invalid link id '$LINK_ID'"
+  export LINK_PART
+}
+
+# Prints {operations, backends}: of <operation names json> and <backend names json>, only
+# the identifiers that carry this link's id. The attributes of a link can be written
+# through the API by whoever owns the link, and the lists of Azure hold every link's: a
+# name that is not this link's own is never imported, changed or destroyed.
+own_identifiers() {
+  jq -nc --argjson operations "$1" --argjson backends "$2" --arg link "$LINK_PART" --arg api "$API_NAME" '
+    {operations: [$operations[]? | strings | select(test("^" + $link + "-[a-z0-9]([a-z0-9-]{0,70}[a-z0-9])?$"))] | unique,
+     backends: [$backends[]? | strings | select(startswith($api + "-" + $link + "-") and (ltrimstr($api + "-" + $link + "-") | test("^[0-9]+$")))] | unique}'
+}
+
 # Prints the variables of the link module for <backends json> and <operations json>.
 link_vars() {
   jq -n \

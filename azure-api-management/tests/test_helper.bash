@@ -86,6 +86,9 @@ echo "curl $* <<< $(cat)" >>"$FIXTURES/curl.log"
 case "$url" in
   https://login.microsoftonline.com/*/oauth2/v2.0/token)
     if [ -f "$FIXTURES/token-denied" ]; then echo '{"error":"invalid_client","error_description":"denied"}'; else echo '{"access_token":"arm-token"}'; fi ;;
+  https://management.azure.com/*/backends\?api-version=*)
+    if [ -f "$FIXTURES/backends-forbidden" ]; then echo '{"error":{"code":"AuthorizationFailed","message":"no rights"}}'; exit 22; fi
+    cat "$FIXTURES/backends.json" 2>/dev/null || echo '{"value":[]}' ;;
   https://management.azure.com/*/operations\?api-version=*)
     if [ -f "$FIXTURES/operations-forbidden" ]; then echo '{"error":{"code":"AuthorizationFailed","message":"no rights"}}'; exit 22; fi
     cat "$FIXTURES/operations.json" 2>/dev/null || echo '{"value":[]}' ;;

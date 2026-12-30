@@ -121,7 +121,7 @@ setup() {
   operations_fixture "aaaaaaaa-get-orders-id-00000000=GET=/orders/{orderId}" "aaaaaaaa-post-orders-00000000=POST=/orders"
   link_action create link_apply '{"routes":[{"path":"/orders/:id","methods":["GET","DELETE"],"scope":"main"}]}'
   [ "$status" -ne 0 ]
-  [[ "$output" == *"another link already exposes on this API: GET /orders/{id} (operation aaaaaaaa-get-orders-id-00000000)"* ]]
+  [[ "$output" == *"another link already exposes on this API: GET /orders/{id} meets /orders/{orderId} (operation aaaaaaaa-get-orders-id-00000000)"* ]]
   no_tofu_run
   link_action create link_apply '{"routes":[{"path":"/orders/:id","methods":["DELETE"],"scope":"main"},{"path":"/orders","methods":["GET"],"scope":"main"}]}'
   [ "$status" -eq 0 ]
@@ -174,22 +174,64 @@ setup() {
   [ "$(link_vars apply .backend_validate_certificate)" = "false" ]
 }
 
-@test "unlink: destroys only what the link stored as its own, found again by identifier" {
-  link_action delete link_delete '{}' '{"routes":[{"path":"/orders","methods":["GET"],"scope":"main"}],"managed":{"operations":["9b2c6fbb-get-orders-11111111","9b2c6fbb-post-orders-22222222"],"backends":["orders-5d1e7c2a-9b2c6fbb-101"]}}'
+@test "link: a path that could answer another link's requests is refused, not only the same path" {
+  operations_fixture "aaaaaaaa-get-orders-id-00000000=GET=/orders/{id}" "aaaaaaaa-get-files-00000000=GET=/files/*" "aaaaaaaa-get-root-00000000=GET=/Reports/"
+  for path in /orders/pending /orders/:x /files/a/b /files /reports '/*'; do
+    link_action create link_apply '{"routes":[{"path":"'"$path"'","methods":["GET"],"scope":"main"}]}'
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"another link already exposes on this API"* ]]
+  done
+  no_tofu_run
+  for path in /orders /orders/1/items /file /reports/2026; do
+    link_action create link_apply '{"routes":[{"path":"'"$path"'","methods":["GET"],"scope":"main"}]}'
+    [ "$status" -eq 0 ]
+  done
+  link_action create link_apply '{"routes":[{"path":"/orders/pending","methods":["POST"],"scope":"main"}]}'
   [ "$status" -eq 0 ]
-  [ "$(link_vars destroy '[.operations[].id] | join(",")')" = "9b2c6fbb-get-orders-11111111,9b2c6fbb-post-orders-22222222" ]
-  [ "$(link_vars destroy '.backends | keys | join(",")')" = "$API-$LINK8-101" ]
-  grep -qF "import azurerm_api_management_api_operation.this[\"9b2c6fbb-get-orders-11111111\"] $APIM/apis/$API/operations/9b2c6fbb-get-orders-11111111" "$FIXTURES/tofu.log"
-  grep -qF "import azurerm_api_management_backend.this[\"$API-$LINK8-101\"] $APIM/backends/$API-$LINK8-101" "$FIXTURES/tofu.log"
-  [ ! -f "$FIXTURES/scope-list-application" ]
-  [[ "$output" == *"2 operation(s) and 1 backend(s) deleted"* ]]
 }
 
-@test "unlink: a link that added nothing leaves Azure alone" {
+@test "link-update: stored identifiers that are not the link's own are never imported" {
+  link_action update link_apply '{"routes":[{"path":"/orders","methods":["GET"],"scope":"main"}]}' \
+    '{"managed":{"operations":["aaaaaaaa-get-orders-00000000","9b2c6fbb-get-old-11111111","9b2c6fbb/../x"],"backends":["orders-5d1e7c2a-aaaaaaaa-101","other-api","orders-5d1e7c2a-9b2c6fbb-999"]}}'
+  [ "$status" -eq 0 ]
+  grep -qF 'this["9b2c6fbb-get-old-11111111"]' "$FIXTURES/tofu.log"
+  grep -qF 'this["orders-5d1e7c2a-9b2c6fbb-999"]' "$FIXTURES/tofu.log"
+  not_logged 'aaaaaaaa|other-api|\.\.'
+}
+
+@test "unlink: destroys what carries the link's id in Azure, whatever the link's attributes say" {
+  operations_fixture "$LINK8-get-orders-11111111=GET=/orders" "$LINK8-post-orders-22222222=POST=/orders" "aaaaaaaa-get-x-00000000=GET=/x"
+  fixture backends.json '{"value":[{"name":"orders-5d1e7c2a-9b2c6fbb-101"},{"name":"orders-5d1e7c2a-aaaaaaaa-101"},{"name":"orders-5d1e7c2a"},{"name":"someone-else"}]}'
+  link_action delete link_delete '{}' '{"managed":{"operations":["aaaaaaaa-get-x-00000000"],"backends":["someone-else"]}}'
+  [ "$status" -eq 0 ]
+  [ "$(link_vars destroy '[.operations[].id] | join(",")')" = "$LINK8-get-orders-11111111,$LINK8-post-orders-22222222" ]
+  [ "$(link_vars destroy '.backends | keys | join(",")')" = "$API-$LINK8-101" ]
+  grep -qF "import azurerm_api_management_api_operation.this[\"$LINK8-get-orders-11111111\"] $APIM/apis/$API/operations/$LINK8-get-orders-11111111" "$FIXTURES/tofu.log"
+  grep -qF "import azurerm_api_management_backend.this[\"$API-$LINK8-101\"] $APIM/backends/$API-$LINK8-101" "$FIXTURES/tofu.log"
+  not_logged 'aaaaaaaa|someone-else'
+  [ ! -f "$FIXTURES/scope-list-application" ]
+  [[ "$output" == *"2 operation(s) and 1 backend(s)"* ]]
+}
+
+@test "unlink: with nothing of the link left in Azure, the state is still destroyed" {
   link_action delete link_delete
   [ "$status" -eq 0 ]
-  [[ "$output" == *"had added nothing"* ]]
-  [ ! -f "$FIXTURES/tofu.log" ]
+  grep -q '^destroy link ' "$FIXTURES/tofu.log"
+  not_logged '^import '
+  [[ "$output" == *"0 operation(s) and 0 backend(s)"* ]]
+}
+
+@test "unlink: nothing is removed when Azure cannot be read" {
+  touch "$FIXTURES/operations-forbidden"
+  link_action delete link_delete
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"nothing was removed"* ]]
+  rm "$FIXTURES/operations-forbidden"
+  touch "$FIXTURES/backends-forbidden"
+  link_action delete link_delete
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"could not list the backends of apim-example"*"nothing was removed"* ]]
+  no_tofu_run
 }
 
 @test "spec: the link asks for routes and exports only the API URL" {
