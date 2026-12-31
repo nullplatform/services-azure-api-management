@@ -39,7 +39,7 @@
           "title": "Scope",
           "description": "Scope of this application the API forwards to, at its domain. Leave empty only to give a backend URL instead",
           "additionalKeywords": {
-            "enum": "if .scopes == null then null else ([.scopes[]?.slug] | if length == 0 then [\"No scopes available for selected environment\"] else . end) end"
+            "oneOf": "if .scopes == null then [{}] else ([.scopes[]?.slug] | if length == 0 then [{const: \"No scopes available for selected environment\"}] else map({const: ., title: .}) end) end"
           },
           "editableOn": ["create", "update"],
           "visibleOn": ["create", "update", "read"],
