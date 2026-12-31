@@ -65,3 +65,68 @@ list_apis() {
   done
   printf '%s' "$all"
 }
+
+# Prints the policy fragments a service may choose, as a JSON array of identifiers,
+# sorted: those of the instance that $ALLOWED_POLICY_FRAGMENTS lists. None listed, none
+# can be chosen, as with the products. On failure, prints why on stderr and returns 1.
+list_policy_fragments() {
+  local token url page all='[]' pages=0
+  token=$(arm_token) || return 1
+  url="https://management.azure.com$APIM_ID/policyFragments?api-version=2022-08-01"
+  while [ -n "$url" ]; do
+    if [[ "$url" != https://management.azure.com/* ]]; then
+      echo "ERROR: the list of policy fragments of $APIM_NAME continues outside Azure Resource Manager: $url" >&2
+      return 1
+    fi
+    pages=$((pages + 1))
+    if [ "$pages" -gt 200 ]; then
+      echo "ERROR: the list of policy fragments of $APIM_NAME does not end" >&2
+      return 1
+    fi
+    page=$(printf 'Authorization: Bearer %s\n' "$token" | curl -sS --fail-with-body -H @- "$url") || {
+      echo "ERROR: could not list the policy fragments of $APIM_NAME: $(printf '%s' "$page" | jq -r '.error.message // .error.code // "request failed"' 2>/dev/null | head -1)" >&2
+      return 1
+    }
+    all=$(jq -c --argjson all "$all" '
+      if (.value | type) != "array" then error("no value") else . end
+      | $all + [.value[] | (.name // "") | select(length > 0)]' <<<"$page" 2>/dev/null) || {
+      echo "ERROR: unexpected answer listing the policy fragments of $APIM_NAME" >&2
+      return 1
+    }
+    url=$(jq -r '.nextLink // ""' <<<"$page")
+  done
+  jq -c --arg allowed "${ALLOWED_POLICY_FRAGMENTS:-}" '
+    ($allowed | split(",") | map(gsub("\\s"; "")) | map(select(length > 0))) as $keep
+    | map(select(. as $f | $keep | index($f) != null)) | unique' <<<"$all"
+}
+
+# Prints the ids of the operations of API <name> as the instance stores them, as a JSON
+# array. On failure, prints why on stderr and returns 1.
+list_operation_ids() {
+  local api="$1" token url page all='[]' pages=0
+  token=$(arm_token) || return 1
+  url="https://management.azure.com$APIM_ID/apis/$api/operations?api-version=2022-08-01"
+  while [ -n "$url" ]; do
+    if [[ "$url" != https://management.azure.com/* ]]; then
+      echo "ERROR: the list of operations of $api continues outside Azure Resource Manager: $url" >&2
+      return 1
+    fi
+    pages=$((pages + 1))
+    if [ "$pages" -gt 200 ]; then
+      echo "ERROR: the list of operations of $api does not end" >&2
+      return 1
+    fi
+    page=$(printf 'Authorization: Bearer %s\n' "$token" | curl -sS --fail-with-body -H @- "$url") || {
+      echo "ERROR: could not list the operations of $api: $(printf '%s' "$page" | jq -r '.error.message // .error.code // "request failed"' 2>/dev/null | head -1)" >&2
+      return 1
+    }
+    all=$(jq -c --argjson all "$all" '
+      if (.value | type) != "array" then error("no value") else . end
+      | $all + [.value[] | (.name // "") | select(length > 0)]' <<<"$page" 2>/dev/null) || {
+      echo "ERROR: unexpected answer listing the operations of $api" >&2
+      return 1
+    }
+    url=$(jq -r '.nextLink // ""' <<<"$page")
+  done
+  printf '%s' "$all"
+}

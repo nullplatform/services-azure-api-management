@@ -1,0 +1,21 @@
+#!/bin/bash
+# shellcheck source-path=SCRIPTDIR
+# Answers an external field of the action forms: live values of the instance, read when a
+# form is opened. Stdout is the JSON answer and nothing else; everything else goes to stderr.
+# Keys are single words: the platform turns snake_case keys of the answer into camelCase.
+set -euo pipefail
+# shellcheck source=lib/context
+source "$SERVICE_PATH/scripts/lib/context" >&2
+# shellcheck source=lib/arm
+source "$SERVICE_PATH/scripts/lib/arm"
+
+case "$EXTERNAL_ACTION" in
+  list-apim-policy-fragments)
+    fragments=$(list_policy_fragments) || exit 1
+    jq -cn --argjson fragments "$fragments" '{fragments: $fragments}'
+    ;;
+  *)
+    echo "ERROR: unknown external field action '$EXTERNAL_ACTION'" >&2
+    exit 1
+    ;;
+esac

@@ -48,6 +48,11 @@ path_prefix: ""
 # none can be chosen. Otherwise from $APIM_ALLOWED_PRODUCTS.
 allowed_products: ""
 
+# Identifiers of the policy fragments a service may choose as its API's policy,
+# comma-separated. None listed, none can be chosen. Otherwise
+# from $APIM_ALLOWED_POLICY_FRAGMENTS.
+allowed_policy_fragments: ""
+
 # Identifier of the product an API goes in when its service chooses none. Otherwise from
 # $APIM_DEFAULT_PRODUCT; empty adds it to none.
 default_product: ""

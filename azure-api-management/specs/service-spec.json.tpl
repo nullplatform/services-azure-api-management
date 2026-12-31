@@ -4,8 +4,8 @@
   "type": "dependency",
   "unique": false,
   "assignable_to": "any",
-  "use_default_actions": true,
-  "available_actions": [],
+  "use_default_actions": false,
+  "available_actions": ["create", "update", "delete"],
   "available_links": ["connect"],
   "selectors": {
     "category": "Networking",
@@ -82,6 +82,12 @@
                 },
                 "uniqueItems": true,
                 "minItems": 1
+              },
+              "policy_fragment": {
+                "type": "string",
+                "title": "Policy",
+                "description": "Optional policy fragment for the operations of this route, in place of the API's default policy",
+                "pattern": "^$|[A-Za-z0-9]([A-Za-z0-9_-]{0,78}[A-Za-z0-9])?$"
               }
             }
           },
@@ -93,7 +99,7 @@
         "openapi_specification": {
           "type": "string",
           "title": "OpenAPI contract",
-          "description": "With the openapi definition: the contract, as OpenAPI 3 (JSON or YAML) or Swagger 2 (JSON). Each update replaces every operation of the API with the contract's",
+          "description": "With the openapi definition: the contract, as OpenAPI 3 (JSON or YAML) or Swagger 2 (JSON). Each update replaces every operation of the API with the contract's. In a JSON contract an operation may name its own policy with x-apim-policy (it needs an operationId)",
           "editableOn": ["create", "update"],
           "visibleOn": ["create", "update", "read"],
           "order": 6
@@ -107,6 +113,15 @@
           "visibleOn": ["create", "update", "read"],
           "order": 7
         },
+        "policy_fragment": {
+          "type": "string",
+          "title": "Policy",
+          "description": "Optional default policy of the API: a policy fragment of the instance applied to every operation that declares none of its own, after the policies of the instance and of the product. The form lists the ones a service may choose. Empty applies none",
+          "pattern": "^$|^[A-Za-z0-9]([A-Za-z0-9_-]{0,78}[A-Za-z0-9])?$",
+          "editableOn": ["create", "update"],
+          "visibleOn": ["create", "update", "read"],
+          "order": 8
+        },
         "subscription_required": {
           "type": "boolean",
           "title": "Subscription required",
@@ -114,7 +129,7 @@
           "default": true,
           "editableOn": ["create", "update"],
           "visibleOn": ["create", "update", "read"],
-          "order": 8
+          "order": 9
         },
         "display_name": {
           "type": "string",
@@ -123,7 +138,7 @@
           "maxLength": 300,
           "editableOn": ["create", "update"],
           "visibleOn": ["create", "update", "read"],
-          "order": 9
+          "order": 10
         },
         "api_url": {
           "type": "string",
@@ -131,7 +146,7 @@
           "description": "<gateway URL>/<path>",
           "visibleOn": ["read"],
           "editableOn": [],
-          "order": 10
+          "order": 11
         },
         "backend_service_url": {
           "type": "string",
@@ -139,7 +154,7 @@
           "description": "The URL of the backend: the domain of the scope, or the backend URL given",
           "visibleOn": ["read"],
           "editableOn": [],
-          "order": 11
+          "order": 12
         },
         "effective_product_id": {
           "type": "string",
@@ -147,7 +162,7 @@
           "description": "The product the API is in: the one chosen, or the platform's default",
           "visibleOn": ["read"],
           "editableOn": [],
-          "order": 12
+          "order": 13
         },
         "api_name": {
           "type": "string",
@@ -155,21 +170,21 @@
           "description": "Identifier of the API and of its backend in the instance: <service slug>-<first 8 characters of the service id>",
           "visibleOn": ["read"],
           "editableOn": [],
-          "order": 13
+          "order": 14
         },
         "api_id": {
           "type": "string",
           "title": "API resource id",
           "visibleOn": ["read"],
           "editableOn": [],
-          "order": 14
+          "order": 15
         },
         "backend_id": {
           "type": "string",
           "title": "Backend resource id",
           "visibleOn": ["read"],
           "editableOn": [],
-          "order": 15
+          "order": 16
         },
         "scope_id": {
           "type": "string",
@@ -177,28 +192,28 @@
           "description": "The scope the API forwards to, when one is chosen",
           "visibleOn": ["read"],
           "editableOn": [],
-          "order": 16
+          "order": 17
         },
         "gateway_url": {
           "type": "string",
           "title": "Gateway URL",
           "visibleOn": ["read"],
           "editableOn": [],
-          "order": 17
+          "order": 18
         },
         "api_management_name": {
           "type": "string",
           "title": "API Management instance",
           "visibleOn": ["read"],
           "editableOn": [],
-          "order": 18
+          "order": 19
         },
         "resource_group_name": {
           "type": "string",
           "title": "Resource group",
           "visibleOn": ["read"],
           "editableOn": [],
-          "order": 19
+          "order": 20
         }
       }
     },

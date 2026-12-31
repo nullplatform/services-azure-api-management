@@ -12,7 +12,8 @@ SERVICE_SLUG=$(echo "$CONTEXT" | jq -r '.service.slug // empty')
 ACTION_ID=$(echo "$CONTEXT" | jq -r '.id // empty')
 ACTION_TYPE=$(echo "$CONTEXT" | jq -r '.type // empty')
 LINK_ID=$(echo "$CONTEXT" | jq -r '.link.id // empty')
-[ -n "$SERVICE_ID" ] || die "service id missing from the action context"
+# An external field is resolved before the service exists: only the instance is needed.
+[ -n "$SERVICE_ID" ] || [ -n "${EXTERNAL_ACTION:-}" ] || die "service id missing from the action context"
 
 # --- Static configuration ----------------------------------------------------
 # values.yaml wins over the worker environment: a value set there is a pin. The
@@ -48,6 +49,8 @@ ALLOW_ANONYMOUS=$(yaml_value allow_anonymous)
 ALLOW_ANONYMOUS="${ALLOW_ANONYMOUS:-${APIM_ALLOW_ANONYMOUS:-false}}"
 ALLOWED_PRODUCTS=$(yaml_value allowed_products)
 ALLOWED_PRODUCTS="${ALLOWED_PRODUCTS:-${APIM_ALLOWED_PRODUCTS:-}}"
+ALLOWED_POLICY_FRAGMENTS=$(yaml_value allowed_policy_fragments)
+ALLOWED_POLICY_FRAGMENTS="${ALLOWED_POLICY_FRAGMENTS:-${APIM_ALLOWED_POLICY_FRAGMENTS:-}}"
 DEFAULT_PRODUCT=$(yaml_value default_product)
 DEFAULT_PRODUCT="${DEFAULT_PRODUCT:-${APIM_DEFAULT_PRODUCT:-}}"
 
@@ -98,7 +101,14 @@ SUBSCRIPTION_ID="${APIM_SUBSCRIPTION_PIN:-${APIM_SUBSCRIPTION_ID:-$WORKER_SUBSCR
 [[ "/$PATH_PREFIX/" != */./* ]] && [[ "/$PATH_PREFIX/" != */../* ]] || die "invalid APIM_PATH_PREFIX '$PATH_PREFIX': a segment cannot be '.' or '..'"
 [[ "$ALLOW_ANONYMOUS" =~ ^(true|false)$ ]] || die "APIM_ALLOW_ANONYMOUS must be true or false, got '$ALLOW_ANONYMOUS'"
 [[ "$ALLOWED_PRODUCTS" =~ ^[A-Za-z0-9_,[:space:]-]*$ ]] || die "invalid APIM_ALLOWED_PRODUCTS '$ALLOWED_PRODUCTS' (comma-separated product identifiers)"
+[[ "$ALLOWED_POLICY_FRAGMENTS" =~ ^[A-Za-z0-9_,[:space:]-]*$ ]] || die "invalid APIM_ALLOWED_POLICY_FRAGMENTS '$ALLOWED_POLICY_FRAGMENTS' (comma-separated policy fragment identifiers)"
 [ -z "$DEFAULT_PRODUCT" ] || [[ "$DEFAULT_PRODUCT" =~ ^[A-Za-z0-9]([A-Za-z0-9_-]{0,254}[A-Za-z0-9])?$ ]] || die "invalid APIM_DEFAULT_PRODUCT '$DEFAULT_PRODUCT' (the product's identifier in the instance)"
+
+APIM_ID="/subscriptions/$SUBSCRIPTION_ID/resourceGroups/$RESOURCE_GROUP/providers/Microsoft.ApiManagement/service/$APIM_NAME"
+if [ -n "${EXTERNAL_ACTION:-}" ]; then
+  export APIM_NAME RESOURCE_GROUP SUBSCRIPTION_ID APIM_ID
+  return 0
+fi
 
 # --- The service's API ---------------------------------------------------------
 # On the service create, the settings come from the action parameters. Afterwards a
@@ -146,7 +156,6 @@ slug_part=$(printf '%s' "$SERVICE_SLUG" | tr '[:upper:]' '[:lower:]' | sed 's/[^
 id_part=$(printf '%s' "$SERVICE_ID" | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9' | cut -c1-8)
 API_NAME="${slug_part:+$slug_part-}$id_part"
 
-APIM_ID="/subscriptions/$SUBSCRIPTION_ID/resourceGroups/$RESOURCE_GROUP/providers/Microsoft.ApiManagement/service/$APIM_NAME"
 API_ID="$APIM_ID/apis/$API_NAME"
 BACKEND_ID="$APIM_ID/backends/$API_NAME"
 

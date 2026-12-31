@@ -9,6 +9,12 @@ data "azurerm_api_management" "this" {
 locals {
   operations = var.definition_type == "routes" ? { for o in var.operations : o.id => o } : {}
 
+  # fragment => the ids of the operations that take it instead of the default.
+  operations_by_fragment = {
+    for f in distinct([for o in var.operation_policies : o.policy_fragment]) :
+    f => sort([for o in var.operation_policies : o.id if o.policy_fragment == f])
+  }
+
   gateway_url = trimsuffix(var.gateway_url != "" ? var.gateway_url : data.azurerm_api_management.this.gateway_url, "/")
 }
 
@@ -84,7 +90,11 @@ resource "azurerm_api_management_api_operation" "this" {
 
 # Every operation goes to the service's backend. The Host header is left alone: the
 # gateway sends the backend's host name, which is what routes the request inside the
-# cluster. The gateway removes the API's path before forwarding.
+# cluster. The gateway removes the API's path before forwarding. The policy fragment the
+# service chose, if any, runs after the instance's and the product's policies; it is the
+# default. An operation that names its own takes that one instead: the choice is made
+# here, in the one policy of the API, so a default is never dropped before its
+# replacement exists, and the operations keep no policy of their own.
 resource "azurerm_api_management_api_policy" "this" {
   api_name            = azurerm_api_management_api.this.name
   resource_group_name = azurerm_api_management_api.this.resource_group_name
@@ -93,7 +103,16 @@ resource "azurerm_api_management_api_policy" "this" {
   xml_content = <<-XML
     <policies>
       <inbound>
-        <base />
+        <base />%{if length(local.operations_by_fragment) == 0 && var.policy_fragment != ""}
+        <include-fragment fragment-id="${var.policy_fragment}" />%{endif}%{if length(local.operations_by_fragment) > 0}
+        <choose>%{for fragment, ids in local.operations_by_fragment}
+          <when condition="@(&quot;|${lower(join("|", ids))}|&quot;.Contains(&quot;|&quot; + context.Operation.Id.ToLowerInvariant() + &quot;|&quot;))">
+            <include-fragment fragment-id="${fragment}" />
+          </when>%{endfor}%{if var.policy_fragment != ""}
+          <otherwise>
+            <include-fragment fragment-id="${var.policy_fragment}" />
+          </otherwise>%{endif}
+        </choose>%{endif}
         <set-backend-service backend-id="${azurerm_api_management_backend.this.name}" />
       </inbound>
       <backend>

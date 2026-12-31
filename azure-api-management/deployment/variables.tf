@@ -68,9 +68,10 @@ variable "definition_type" {
 variable "operations" {
   description = "With definition_type routes: the operations, one per method of each route. The scripts derive each id from the method and the path"
   type = list(object({
-    id     = string
-    method = string
-    path   = string
+    id              = string
+    method          = string
+    path            = string
+    policy_fragment = optional(string, "")
   }))
   default = []
 
@@ -111,6 +112,41 @@ variable "product_id" {
   description = "Identifier of an existing product the API is added to. Empty adds it to none"
   type        = string
   default     = ""
+}
+
+variable "policy_fragment" {
+  description = "Identifier of an existing policy fragment included in the API's inbound policy. Empty includes none"
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = can(regex("^$|^[A-Za-z0-9]([A-Za-z0-9_-]{0,78}[A-Za-z0-9])?$", var.policy_fragment))
+    error_message = "policy_fragment must be the identifier of a policy fragment, or empty."
+  }
+}
+
+variable "operation_policies" {
+  description = "Operations that take their own policy fragment instead of var.policy_fragment: the operation id and the identifier of an existing policy fragment"
+  type = list(object({
+    id              = string
+    policy_fragment = string
+  }))
+  default = []
+
+  validation {
+    condition     = alltrue([for o in var.operation_policies : can(regex("^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$", o.id))])
+    error_message = "Each operation id must be 1 to 80 letters, digits, dashes and underscores."
+  }
+
+  validation {
+    condition     = alltrue([for o in var.operation_policies : can(regex("^[A-Za-z0-9]([A-Za-z0-9_-]{0,78}[A-Za-z0-9])?$", o.policy_fragment))])
+    error_message = "Each policy_fragment must be the identifier of a policy fragment."
+  }
+
+  validation {
+    condition     = length(distinct([for o in var.operation_policies : o.id])) == length(var.operation_policies)
+    error_message = "An operation takes one policy."
+  }
 }
 
 variable "subscription_required" {
