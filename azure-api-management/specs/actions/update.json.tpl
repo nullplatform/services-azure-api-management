@@ -94,7 +94,7 @@
                 "description": "Optional policy fragment for the operations of this route, in place of the API's default policy",
                 "pattern": "^$|[A-Za-z0-9]([A-Za-z0-9_-]{0,78}[A-Za-z0-9])?$",
                 "additionalKeywords": {
-                  "enum": "[\"\"] + (.external.fragments // [])"
+                  "oneOf": "if (.external.fragments | type) != \"array\" then [{}] else ([{const: \"\", title: \"None\"}] + (.external.fragments | map({const: ., title: .}))) end"
                 }
               }
             }
@@ -130,7 +130,7 @@
           "visibleOn": ["create", "update", "read"],
           "order": 8,
           "additionalKeywords": {
-            "enum": "[\"\"] + (.external.fragments // [])"
+            "oneOf": "if (.external.fragments | type) != \"array\" then [{}] else ([{const: \"\", title: \"None\"}] + (.external.fragments | map({const: ., title: .}))) end"
           }
         },
         "subscription_required": {
