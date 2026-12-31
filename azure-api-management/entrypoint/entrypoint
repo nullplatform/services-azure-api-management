@@ -13,6 +13,19 @@ if [ -n "${NP_API_KEY:-}" ] && [ -z "${NULLPLATFORM_API_KEY:-}" ]; then
 fi
 
 NP_ACTION_CONTEXT=$(echo "$NP_ACTION_CONTEXT" | sed "s/^'//;s/'$//")
+
+# An external field of a form, not an action: the answer is the script's stdout, so it
+# runs outside np service-action exec, which reports to an action that does not exist.
+EXTERNAL_ACTION=$(echo "$NP_ACTION_CONTEXT" | jq -r '
+  [.action, .notification.action] | map(select(type == "string" and startswith("list-apim-"))) | .[0] // ""')
+if [ -n "$EXTERNAL_ACTION" ]; then
+  export EXTERNAL_ACTION
+  export SERVICE_PATH="${SERVICE_PATH:-$(dirname "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)")}"
+  CONTEXT=$(echo "$NP_ACTION_CONTEXT" | jq '.notification // .')
+  export CONTEXT
+  exec "$SERVICE_PATH/scripts/external_fields"
+fi
+
 CONTEXT=$(echo "$NP_ACTION_CONTEXT" | jq '.notification')
 SERVICE_ACTION=$(echo "$CONTEXT" | jq -r '.slug')
 SERVICE_ACTION_TYPE=$(echo "$CONTEXT" | jq -r '.type')

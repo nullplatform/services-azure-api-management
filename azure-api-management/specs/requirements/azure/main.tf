@@ -41,6 +41,8 @@ resource "azurerm_role_definition" "api_management" {
       "Microsoft.ApiManagement/service/backends/read",
       "Microsoft.ApiManagement/service/backends/write",
       "Microsoft.ApiManagement/service/backends/delete",
+      # The fragments a service may choose as its API's policy.
+      "Microsoft.ApiManagement/service/policyFragments/read",
       "Microsoft.ApiManagement/service/products/read",
       "Microsoft.ApiManagement/service/products/apis/read",
       "Microsoft.ApiManagement/service/products/apis/write",

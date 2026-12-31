@@ -84,7 +84,8 @@ resource "azurerm_api_management_api_operation" "this" {
 
 # Every operation goes to the service's backend. The Host header is left alone: the
 # gateway sends the backend's host name, which is what routes the request inside the
-# cluster. The gateway removes the API's path before forwarding.
+# cluster. The gateway removes the API's path before forwarding. The policy fragment the
+# service chose, if any, runs after the instance's and the product's policies.
 resource "azurerm_api_management_api_policy" "this" {
   api_name            = azurerm_api_management_api.this.name
   resource_group_name = azurerm_api_management_api.this.resource_group_name
@@ -93,7 +94,8 @@ resource "azurerm_api_management_api_policy" "this" {
   xml_content = <<-XML
     <policies>
       <inbound>
-        <base />
+        <base />%{if var.policy_fragment != ""}
+        <include-fragment fragment-id="${var.policy_fragment}" />%{endif}
         <set-backend-service backend-id="${azurerm_api_management_backend.this.name}" />
       </inbound>
       <backend>

@@ -113,6 +113,17 @@ variable "product_id" {
   default     = ""
 }
 
+variable "policy_fragment" {
+  description = "Identifier of an existing policy fragment included in the API's inbound policy. Empty includes none"
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = can(regex("^$|^[A-Za-z0-9]([A-Za-z0-9_-]{0,78}[A-Za-z0-9])?$", var.policy_fragment))
+    error_message = "policy_fragment must be the identifier of a policy fragment, or empty."
+  }
+}
+
 variable "subscription_required" {
   description = "Whether calling the API takes a subscription key"
   type        = bool
