@@ -8,14 +8,14 @@
     "output_schema": {
       "type": "object",
       "properties": {
-        "policy_fragments": {
+        "fragments": {
           "type": "array",
           "items": {
             "type": "string"
           }
         }
       },
-      "required": ["policy_fragments"]
+      "required": ["fragments"]
     }
   },
   "parameters": {
@@ -121,7 +121,7 @@
           "visibleOn": ["create", "update", "read"],
           "order": 8,
           "additionalKeywords": {
-            "enum": "[\"\"] + (.external.policy_fragments // [])"
+            "enum": "[\"\"] + (.external.fragments // [])"
           }
         },
         "subscription_required": {
