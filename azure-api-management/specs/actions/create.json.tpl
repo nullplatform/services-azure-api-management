@@ -39,7 +39,7 @@
           "title": "Scope",
           "description": "Scope of this application the API forwards to, at its domain. Leave empty only to give a backend URL instead",
           "additionalKeywords": {
-            "enum": "[.scopes[]?.slug] as $s | if ($s | length) > 0 then $s else [\"No scopes available for selected environment\", (.service.attributes.scope // empty), (\"ctx:\" + (keys | join(\",\")))] end"
+            "enum": "[.scopes[]?.slug] as $s | if ($s | length) > 0 then $s else [\"No scopes available for selected environment\", (.service.attributes.scope // empty)] end"
           },
           "editableOn": ["create", "update"],
           "visibleOn": ["create", "update", "read"],
