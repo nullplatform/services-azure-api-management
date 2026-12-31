@@ -72,6 +72,12 @@
                 },
                 "uniqueItems": true,
                 "minItems": 1
+              },
+              "policy_fragment": {
+                "type": "string",
+                "title": "Policy",
+                "description": "Optional policy fragment for the operations of this route, in place of the API's default policy",
+                "pattern": "^$|[A-Za-z0-9]([A-Za-z0-9_-]{0,78}[A-Za-z0-9])?$"
               }
             }
           },
@@ -83,7 +89,7 @@
         "openapi_specification": {
           "type": "string",
           "title": "OpenAPI contract",
-          "description": "With the openapi definition: the contract, as OpenAPI 3 (JSON or YAML) or Swagger 2 (JSON). Each update replaces every operation of the API with the contract's",
+          "description": "With the openapi definition: the contract, as OpenAPI 3 (JSON or YAML) or Swagger 2 (JSON). Each update replaces every operation of the API with the contract's. In a JSON contract an operation may name its own policy with x-apim-policy (it needs an operationId)",
           "editableOn": ["create", "update"],
           "visibleOn": ["create", "update", "read"],
           "order": 6
@@ -100,7 +106,7 @@
         "policy_fragment": {
           "type": "string",
           "title": "Policy",
-          "description": "Optional policy fragment of the instance applied to every operation of the API, after the policies of the instance and of the product: the form lists the ones a service may choose. Empty applies none",
+          "description": "Optional default policy of the API: a policy fragment of the instance applied to every operation that declares none of its own, after the policies of the instance and of the product. The form lists the ones a service may choose. Empty applies none",
           "pattern": "^$|^[A-Za-z0-9]([A-Za-z0-9_-]{0,78}[A-Za-z0-9])?$",
           "editableOn": ["create", "update"],
           "visibleOn": ["create", "update", "read"],
@@ -276,6 +282,12 @@
                 },
                 "uniqueItems": true,
                 "minItems": 1
+              },
+              "policy_fragment": {
+                "type": "string",
+                "title": "Policy",
+                "description": "Optional policy fragment for the operations of this route, in place of the API's default policy",
+                "pattern": "^$|[A-Za-z0-9]([A-Za-z0-9_-]{0,78}[A-Za-z0-9])?$"
               }
             }
           },
@@ -288,7 +300,7 @@
         "openapi_specification": {
           "type": "string",
           "title": "OpenAPI contract",
-          "description": "With the openapi definition: the contract, as OpenAPI 3 (JSON or YAML) or Swagger 2 (JSON). Each update replaces every operation of the API with the contract's",
+          "description": "With the openapi definition: the contract, as OpenAPI 3 (JSON or YAML) or Swagger 2 (JSON). Each update replaces every operation of the API with the contract's. In a JSON contract an operation may name its own policy with x-apim-policy (it needs an operationId)",
           "editableOn": ["create", "update"],
           "visibleOn": ["create", "update", "read"],
           "order": 6,
@@ -307,7 +319,7 @@
         "policy_fragment": {
           "type": "string",
           "title": "Policy",
-          "description": "Optional policy fragment of the instance applied to every operation of the API, after the policies of the instance and of the product: the form lists the ones a service may choose. Empty applies none",
+          "description": "Optional default policy of the API: a policy fragment of the instance applied to every operation that declares none of its own, after the policies of the instance and of the product. The form lists the ones a service may choose. Empty applies none",
           "pattern": "^$|^[A-Za-z0-9]([A-Za-z0-9_-]{0,78}[A-Za-z0-9])?$",
           "editableOn": ["create", "update"],
           "visibleOn": ["create", "update", "read"],

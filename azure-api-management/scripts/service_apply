@@ -47,10 +47,17 @@ DEFINITION_TYPE="${DEFINITION_TYPE:-routes}"
 ROUTES=$(param routes | jq -c '. // []')
 OPENAPI_SPECIFICATION=$(param_text openapi_specification)
 OPERATIONS='[]'
+OPERATION_POLICIES='[]'
 OPENAPI_FORMAT="openapi+json"
 case "$DEFINITION_TYPE" in
-  routes) OPERATIONS=$(operations_of "$ROUTES") ;;
-  openapi) OPENAPI_FORMAT=$(openapi_format_of "$OPENAPI_SPECIFICATION") ;;
+  routes)
+    OPERATIONS=$(operations_of "$ROUTES")
+    OPERATION_POLICIES=$(jq -c '[.[] | {id, policy_fragment}]' <<<"$OPERATIONS")
+    ;;
+  openapi)
+    OPENAPI_FORMAT=$(openapi_format_of "$OPENAPI_SPECIFICATION")
+    OPERATION_POLICIES=$(contract_operation_policies "$OPENAPI_SPECIFICATION")
+    ;;
   *) die "definition_type must be routes or openapi, got '$DEFINITION_TYPE'" ;;
 esac
 
@@ -61,13 +68,18 @@ POLICY_FRAGMENT=$(param_text policy_fragment)
 # Last, so that nothing is asked of Azure for a request refused anyway.
 APIS=$(list_apis) || die "could not check the path against the other APIs of $APIM_NAME; nothing was changed"
 assert_path_free "$API_PATH" "$APIS"
-if [ -n "$POLICY_FRAGMENT" ]; then
-  FRAGMENTS=$(list_policy_fragments) || die "could not check the policy against the policy fragments of $APIM_NAME; nothing was changed"
-  jq -e --arg f "$POLICY_FRAGMENT" 'index($f) != null' <<<"$FRAGMENTS" >/dev/null ||
-    die "the policy '$POLICY_FRAGMENT' is not one a service can choose in $APIM_NAME. Available: $(jq -r 'if length == 0 then "none" else join(", ") end' <<<"$FRAGMENTS")"
+# The policy of the service is the default: an operation that declares its own takes that
+# one instead. Every policy named must be one the platform lets a service choose.
+OPERATION_POLICIES=$(jq -c 'map(select(.policy_fragment != ""))' <<<"$OPERATION_POLICIES")
+CHOSEN=$(jq -c --arg d "$POLICY_FRAGMENT" '[$d] + map(.policy_fragment) | map(select(. != "")) | unique' <<<"$OPERATION_POLICIES")
+if [ "$(jq 'length' <<<"$CHOSEN")" -gt 0 ]; then
+  FRAGMENTS=$(list_policy_fragments) || die "could not check the policies against the policy fragments of $APIM_NAME; nothing was changed"
+  REFUSED=$(jq -r --argjson ok "$FRAGMENTS" 'map(select(. as $f | $ok | index($f) == null)) | join(", ")' <<<"$CHOSEN")
+  [ -z "$REFUSED" ] ||
+    die "policy(ies) a service cannot choose in $APIM_NAME: $REFUSED. Available: $(jq -r 'if length == 0 then "none" else join(", ") end' <<<"$FRAGMENTS")"
 fi
 
-echo "service=$SERVICE_ID action=$ACTION_TYPE instance=$APIM_NAME resource_group=$RESOURCE_GROUP api=$API_NAME path=$API_PATH backend=$BACKEND_URL${SCOPE_ID:+ scope=$SCOPE_ID} definition=$DEFINITION_TYPE operations=$(echo "$OPERATIONS" | jq 'length') product=${EFFECTIVE_PRODUCT:-none} subscription_required=$SUBSCRIPTION_REQUIRED"
+echo "service=$SERVICE_ID action=$ACTION_TYPE instance=$APIM_NAME resource_group=$RESOURCE_GROUP api=$API_NAME path=$API_PATH backend=$BACKEND_URL${SCOPE_ID:+ scope=$SCOPE_ID} definition=$DEFINITION_TYPE operations=$(echo "$OPERATIONS" | jq 'length') policy=${POLICY_FRAGMENT:-none} operation_policies=$(jq -c 'map("\(.id)=\(.policy_fragment)")' <<<"$OPERATION_POLICIES") product=${EFFECTIVE_PRODUCT:-none} subscription_required=$SUBSCRIPTION_REQUIRED"
 
 VARS=$(jq -n \
   --arg subscription_id "$SUBSCRIPTION_ID" \
@@ -84,6 +96,7 @@ VARS=$(jq -n \
   --arg openapi_format "$OPENAPI_FORMAT" \
   --arg product_id "$EFFECTIVE_PRODUCT" \
   --arg policy_fragment "$POLICY_FRAGMENT" \
+  --argjson operation_policies "$OPERATION_POLICIES" \
   --argjson subscription_required "$SUBSCRIPTION_REQUIRED" \
   --arg gateway_url "$GATEWAY_URL" \
   --arg service_id "$SERVICE_ID" \
@@ -92,7 +105,8 @@ VARS=$(jq -n \
     path: $path, backend_url: $backend_url, backend_validate_certificate: $backend_validate_certificate,
     definition_type: $definition_type, operations: $operations,
     openapi_specification: $openapi_specification, openapi_format: $openapi_format,
-    product_id: $product_id, policy_fragment: $policy_fragment, subscription_required: $subscription_required,
+    product_id: $product_id, policy_fragment: $policy_fragment, operation_policies: $operation_policies,
+    subscription_required: $subscription_required,
     gateway_url: $gateway_url, service_id: $service_id}')
 
 # On update the API already belongs to this service: re-import it and its parts if the

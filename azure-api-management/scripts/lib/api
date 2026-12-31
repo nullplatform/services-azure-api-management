@@ -194,7 +194,7 @@ resolve_backend() {
 # {id, method, path}, after checking them: the form enforces the same in the UI, this
 # guards the API.
 operations_of() {
-  local routes="$1" invalid duplicated method path id name ops=()
+  local routes="$1" invalid duplicated method path policy id name ops=()
   printf '%s' "$routes" | jq -e 'type == "array"' >/dev/null 2>&1 || die "routes must be a list"
   invalid=$(printf '%s' "$routes" | jq -r '
     [.[] | select((type != "object")
@@ -209,13 +209,40 @@ operations_of() {
     [.[] | .path as $p | .methods[] | "\(ascii_upcase) \($p)"] | group_by(.) | map(select(length > 1) | .[0]) | join(", ")')
   [ -z "$duplicated" ] || die "route(s) given more than once: $duplicated"
 
-  while IFS=$'\t' read -r method path; do
+  while IFS=$'\t' read -r method path policy; do
     [ -n "$method" ] || continue
     name=$(printf '%s' "$path" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9]/-/g; s/--*/-/g; s/^-*//' | cut -c1-60 | sed 's/-*$//')
     id="$(printf '%s' "$method" | tr '[:upper:]' '[:lower:]')-${name:-root}-$(printf '%s %s' "$method" "$path" | sha1_hex | cut -c1-8)"
-    ops+=("$(jq -nc --arg id "$id" --arg method "$method" --arg path "$path" '{id: $id, method: $method, path: $path}')")
-  done < <(printf '%s' "$routes" | jq -r '.[] | .path as $p | .methods[] | "\(ascii_upcase)\t\($p)"')
+    ops+=("$(jq -nc --arg id "$id" --arg method "$method" --arg path "$path" --arg policy "$policy" '{id: $id, method: $method, path: $path, policy_fragment: $policy}')")
+  done < <(printf '%s' "$routes" | jq -r '.[] | .path as $p | (.policy_fragment // "" | tostring) as $f | .methods[] | "\(ascii_upcase)\t\($p)\t\($f)"')
   printf '%s\n' "${ops[@]}" | jq -sc .
+}
+
+# Prints the policies the operations of <contract> declare, as a JSON array of
+# {id, policy_fragment}: the x-apim-policy extension of each operation that has one. The
+# operation is found again by its operationId, so one that declares a policy needs it.
+contract_operation_policies() {
+  local contract="$1" unnamed invalid
+  if ! printf '%s' "$contract" | jq -e 'type == "object"' >/dev/null 2>&1; then
+    # A YAML contract: the image has no YAML parser, so the extension cannot be read.
+    if printf '%s\n' "$contract" | grep -qE '^[[:space:]]*x-apim-policy[[:space:]]*:'; then
+      die "x-apim-policy is read from a JSON contract only: give the contract as JSON, or declare no policy per operation"
+    fi
+    echo '[]'
+    return 0
+  fi
+  unnamed=$(printf '%s' "$contract" | jq -r '
+    [.paths // {} | to_entries[] | .key as $p | .value | to_entries[]
+      | select((.value | type) == "object" and (.value | has("x-apim-policy")) and ((.value.operationId // "") == ""))
+      | "\(.key | ascii_upcase) \($p)"] | join(", ")') || die "could not read the operations of the contract"
+  [ -z "$unnamed" ] || die "operation(s) with x-apim-policy and no operationId: $unnamed"
+  invalid=$(printf '%s' "$contract" | jq -r '
+    [.paths // {} | .[] | .[] | select(type == "object" and has("x-apim-policy"))
+      | select((.operationId | test("^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$")) | not) | .operationId] | join(", ")')
+  [ -z "$invalid" ] || die "operationId(s) not usable to attach a policy (letters, digits, - and _, up to 80): $invalid"
+  printf '%s' "$contract" | jq -c '
+    [.paths // {} | .[] | .[] | select(type == "object" and has("x-apim-policy"))
+      | {id: .operationId, policy_fragment: (."x-apim-policy" // "" | tostring)}]'
 }
 
 # Prints the import format of <contract>: openapi+json (OpenAPI 3, JSON), swagger-json
