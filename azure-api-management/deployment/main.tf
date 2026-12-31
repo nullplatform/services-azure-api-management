@@ -106,7 +106,7 @@ resource "azurerm_api_management_api_policy" "this" {
         <base />%{if length(local.operations_by_fragment) == 0 && var.policy_fragment != ""}
         <include-fragment fragment-id="${var.policy_fragment}" />%{endif}%{if length(local.operations_by_fragment) > 0}
         <choose>%{for fragment, ids in local.operations_by_fragment}
-          <when condition="@(&quot;|${join("|", ids)}|&quot;.Contains(&quot;|&quot; + context.Operation.Id + &quot;|&quot;))">
+          <when condition="@(&quot;|${lower(join("|", ids))}|&quot;.Contains(&quot;|&quot; + context.Operation.Id.ToLowerInvariant() + &quot;|&quot;))">
             <include-fragment fragment-id="${fragment}" />
           </when>%{endfor}%{if var.policy_fragment != ""}
           <otherwise>

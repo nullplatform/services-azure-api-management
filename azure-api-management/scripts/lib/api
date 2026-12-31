@@ -227,7 +227,7 @@ contract_operation_policies() {
     # A YAML contract: the image has no YAML parser, so the extension cannot be read.
     # Refused wherever the name appears, however it is written, so no operation that
     # asks for a policy is published without it.
-    if printf '%s' "$contract" | grep -qF 'x-apim-policy'; then
+    if [[ "$contract" == *x-apim-policy* ]]; then
       die "x-apim-policy is read from a JSON contract only: give the contract as JSON, or declare no policy per operation"
     fi
     echo '[]'

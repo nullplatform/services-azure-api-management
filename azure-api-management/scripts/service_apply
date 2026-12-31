@@ -128,6 +128,20 @@ fi
 
 run_tofu deployment "$SERVICE_ID/api" apply "$VARS" ${IMPORTS[@]+"${IMPORTS[@]}"}
 
+# The API policy finds an operation by its id. With a contract the instance names the
+# operations on import, so an id it stored differently would leave that operation on the
+# default policy: checked here, and the action fails rather than report a policy that
+# is not applied.
+if [ "$(jq 'length' <<<"$OPERATION_POLICIES")" -gt 0 ]; then
+  STORED_OPERATIONS=$(list_operation_ids "$API_NAME") ||
+    die "the API was published, but its operations could not be read to confirm their policies"
+  MISSING=$(jq -r --argjson stored "$STORED_OPERATIONS" '
+    ($stored | map(ascii_downcase)) as $s
+    | map(select(.id | ascii_downcase | IN($s[]) | not) | .id) | join(", ")' <<<"$OPERATION_POLICIES")
+  [ -z "$MISSING" ] ||
+    die "the API was published, but the instance has no operation with id(s) $MISSING, so their policy is not applied. Operations in the instance: $(jq -r 'join(", ")' <<<"$STORED_OPERATIONS")"
+fi
+
 API_URL=$(tofu -chdir="$TOFU_WORK_DIR" output -raw api_url)
 API_GATEWAY_URL=$(tofu -chdir="$TOFU_WORK_DIR" output -raw gateway_url)
 
